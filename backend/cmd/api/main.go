@@ -8,10 +8,22 @@ import (
 
 	"github.com/asifsamrat/printQ/backend/internal/config"
 	"github.com/asifsamrat/printQ/backend/internal/database"
+	"github.com/asifsamrat/printQ/backend/internal/handler"
+	"github.com/asifsamrat/printQ/backend/internal/repository"
+	"github.com/asifsamrat/printQ/backend/internal/router"
+	"github.com/asifsamrat/printQ/backend/internal/service"
 )
 
 func main() {
 	cfg := config.Load()
+
+	if cfg.DatabaseURL == "" {
+		log.Fatal("DATABASE_URL is not configured")
+	}
+
+	if cfg.JWTSecret == "" {
+		log.Fatal("JWT_SECRET is not configured")
+	}
 
 	db, err := database.Connect(cfg.DatabaseURL)
 	if err != nil {
@@ -23,15 +35,30 @@ func main() {
 		log.Fatal(err)
 	}
 
-	router := gin.Default()
+	userRepo := repository.NewUserRepository(db)
 
-	router.GET("/health", func(c *gin.Context) {
+	authService := service.NewAuthService(
+		userRepo,
+		cfg.JWTSecret,
+	)
+
+	authHandler := handler.NewAuthHandler(
+		authService,
+	)
+
+	userHandler := handler.NewUserHandler(
+		userRepo,
+	)
+
+	r := gin.Default()
+
+	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"status": "ok",
 		})
 	})
 
-	router.GET("/health/db", func(c *gin.Context) {
+	r.GET("/health/db", func(c *gin.Context) {
 		if err := db.Ping(c.Request.Context()); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"status": "database unavailable",
@@ -44,9 +71,19 @@ func main() {
 		})
 	})
 
-	log.Printf("PrintQ API running on port %s", cfg.Port)
+	router.Setup(
+		r,
+		authHandler,
+		userHandler,
+		cfg.JWTSecret,
+	)
 
-	if err := router.Run(":" + cfg.Port); err != nil {
+	log.Printf(
+		"PrintQ API running on port %s",
+		cfg.Port,
+	)
+
+	if err := r.Run(":" + cfg.Port); err != nil {
 		log.Fatal(err)
 	}
 }

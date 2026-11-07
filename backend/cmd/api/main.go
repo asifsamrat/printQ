@@ -35,13 +35,21 @@ func main() {
 		log.Fatal(err)
 	}
 
+	// Repositories
 	userRepo := repository.NewUserRepository(db)
+	stationRepo := repository.NewStationRepository(db)
 
+	// Services
 	authService := service.NewAuthService(
 		userRepo,
 		cfg.JWTSecret,
 	)
 
+	stationService := service.NewStationService(
+		stationRepo,
+	)
+
+	// Handlers
 	authHandler := handler.NewAuthHandler(
 		authService,
 	)
@@ -50,6 +58,11 @@ func main() {
 		userRepo,
 	)
 
+	stationHandler := handler.NewStationHandler(
+		stationService,
+	)
+
+	// Gin
 	r := gin.Default()
 
 	r.GET("/health", func(c *gin.Context) {
@@ -75,6 +88,7 @@ func main() {
 		r,
 		authHandler,
 		userHandler,
+		stationHandler,
 		cfg.JWTSecret,
 	)
 

@@ -1,0 +1,30 @@
+package model
+
+import "time"
+
+type PrintStation struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description *string   `json:"description,omitempty"`
+	Address     string    `json:"address"`
+	Phone       *string   `json:"phone,omitempty"`
+	IsOpen      bool      `json:"is_open"`
+	CreatedBy   string    `json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type CreatePrintStationRequest struct {
+	Name        string `json:"name" binding:"required,min=2,max=150"`
+	Description string `json:"description,omitempty"`
+	Address     string `json:"address" binding:"required,min=3"`
+	Phone       string `json:"phone,omitempty"`
+}
+
+type UpdatePrintStationRequest struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Address     string `json:"address,omitempty"`
+	Phone       string `json:"phone,omitempty"`
+	IsOpen      *bool  `json:"is_open,omitempty"`
+}

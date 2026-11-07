@@ -19,6 +19,10 @@ func main() {
 	}
 	defer db.Close()
 
+	if err := database.RunMigrations(cfg.DatabaseURL); err != nil {
+		log.Fatal(err)
+	}
+
 	router := gin.Default()
 
 	router.GET("/health", func(c *gin.Context) {

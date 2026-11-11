@@ -50,5 +50,12 @@ func Setup(
 			middleware.RequireRole("ADMIN"),
 			stationHandler.Update,
 		)
+
+		// Only ADMIN can delete a station
+		protected.PATCH(
+			"/users/:id/role",
+			middleware.RequireRole("ADMIN"),
+			userHandler.UpdateRole,
+		)
 	}
 }

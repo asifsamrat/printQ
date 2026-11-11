@@ -150,3 +150,18 @@ func ExtractBearerToken(header string) (string, error) {
 
 	return parts[1], nil
 }
+
+func (s *AuthService) UpdateUserRole(
+    ctx context.Context,
+    userID string,
+    role model.UserRole,
+) error {
+
+    if role != model.RoleCustomer &&
+        role != model.RoleOperator &&
+        role != model.RoleAdmin {
+        return errors.New("invalid user role")
+    }
+
+    return s.userRepo.UpdateRole(ctx, userID, role)
+}

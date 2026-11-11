@@ -38,3 +38,7 @@ type AuthResponse struct {
 	User        User   `json:"user"`
 	AccessToken string `json:"access_token"`
 }
+
+type UpdateUserRoleRequest struct {
+    Role UserRole `json:"role" binding:"required"`
+}

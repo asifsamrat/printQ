@@ -163,3 +163,23 @@ func (r *UserRepository) FindByID(
 
 	return &user, nil
 }
+
+func (r *UserRepository) UpdateRole(ctx context.Context, userID string, role model.UserRole) error {
+    query := `
+        UPDATE users
+        SET role = $1,
+            updated_at = NOW()
+        WHERE id = $2
+    `
+
+    result, err := r.db.Exec(ctx, query, role, userID)
+    if err != nil {
+        return err
+    }
+
+    if result.RowsAffected() == 0 {
+        return ErrUserNotFound
+    }
+
+    return nil
+}

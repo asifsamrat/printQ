@@ -1,0 +1,1293 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/asifsamrat/printQ/backend/internal/model"
+)
+
+var (
+	ErrNoQueuedJob      = errors.New("no queued job available")
+	ErrInvalidJobStatus = errors.New("invalid job status")
+	ErrJobNotFound      = errors.New("print job not found")
+)
+
+type QueueRepository struct {
+	db *pgxpool.Pool
+}
+
+func NewQueueRepository(db *pgxpool.Pool) *QueueRepository {
+	return &QueueRepository{
+		db: db,
+	}
+}
+
+func (r *QueueRepository) CreateQueuedJob(
+	ctx context.Context,
+	job *model.PrintJob,
+	file *model.PrintJobFile,
+) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Ensure counter row exists
+	_, err = tx.Exec(
+		ctx,
+		`
+		INSERT INTO station_queue_counters (
+			station_id,
+			last_serial_number
+		)
+		VALUES ($1, 0)
+		ON CONFLICT (station_id) DO NOTHING
+		`,
+		job.StationID,
+	)
+	if err != nil {
+		return err
+	}
+
+	var lastSerial int
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT last_serial_number
+		FROM station_queue_counters
+		WHERE station_id = $1
+		FOR UPDATE
+		`,
+		job.StationID,
+	).Scan(&lastSerial)
+	if err != nil {
+		return err
+	}
+
+	nextSerial := lastSerial + 1
+
+	_, err = tx.Exec(
+		ctx,
+		`
+		UPDATE station_queue_counters
+		SET last_serial_number = $1,
+		    updated_at = NOW()
+		WHERE station_id = $2
+		`,
+		nextSerial,
+		job.StationID,
+	)
+	if err != nil {
+		return err
+	}
+
+	job.SerialNumber = &nextSerial
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		INSERT INTO print_jobs (
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages
+		)
+		VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9
+		)
+		RETURNING
+			id,
+			created_at,
+			updated_at
+		`,
+		job.UserID,
+		job.StationID,
+		job.SerialNumber,
+		job.Status,
+		job.Copies,
+		job.ColorMode,
+		job.PaperSize,
+		job.DoubleSided,
+		job.TotalPages,
+	).Scan(
+		&job.ID,
+		&job.CreatedAt,
+		&job.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		INSERT INTO print_job_files (
+			print_job_id,
+			original_filename,
+			stored_filename,
+			storage_path,
+			mime_type,
+			file_size
+		)
+		VALUES (
+			$1, $2, $3, $4, $5, $6
+		)
+		RETURNING
+			id,
+			created_at
+		`,
+		job.ID,
+		file.OriginalName,
+		file.StoredFilename,
+		file.StoragePath,
+		file.MimeType,
+		file.FileSize,
+	).Scan(
+		&file.ID,
+		&file.CreatedAt,
+	)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *QueueRepository) GetQueue(
+	ctx context.Context,
+	stationID string,
+) ([]model.PrintJob, error) {
+	query := `
+		SELECT
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		FROM print_jobs
+		WHERE station_id = $1
+		  AND status = 'QUEUED'
+		ORDER BY serial_number ASC
+	`
+
+	rows, err := r.db.Query(ctx, query, stationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	jobs := make([]model.PrintJob, 0)
+	for rows.Next() {
+		var job model.PrintJob
+		if err := rows.Scan(
+			&job.ID,
+			&job.UserID,
+			&job.StationID,
+			&job.SerialNumber,
+			&job.Status,
+			&job.Copies,
+			&job.ColorMode,
+			&job.PaperSize,
+			&job.DoubleSided,
+			&job.TotalPages,
+			&job.CreatedAt,
+			&job.CalledAt,
+			&job.StartedAt,
+			&job.CompletedAt,
+			&job.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+
+	return jobs, nil
+}
+
+func (r *QueueRepository) CallNext(
+	ctx context.Context,
+	stationID string,
+) (*model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var job model.PrintJob
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		FROM print_jobs
+		WHERE station_id = $1
+		  AND status = 'QUEUED'
+		ORDER BY serial_number ASC
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED
+		`,
+		stationID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNoQueuedJob
+		}
+		return nil, err
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE print_jobs
+		SET
+			status = 'CALLED',
+			called_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		`,
+		job.ID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if job.UserID != nil {
+		err = insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"JOB_CALLED",
+			"Your print job has been called",
+			"Please proceed to the printing station.",
+			map[string]any{
+				"print_job_id":  job.ID,
+				"serial_number": job.SerialNumber,
+				"station_id":    job.StationID,
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &job, nil
+}
+
+func (r *QueueRepository) StartPrinting(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJob, error) {
+	var job model.PrintJob
+
+	query := `
+		UPDATE print_jobs
+		SET
+			status = 'PRINTING',
+			started_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'CALLED'
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+	`
+
+	err := r.db.QueryRow(ctx, query, jobID).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvalidJobStatus
+		}
+		return nil, err
+	}
+
+	return &job, nil
+}
+
+func (r *QueueRepository) CompleteJob(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var job model.PrintJob
+
+	query := `
+		UPDATE print_jobs
+		SET
+			status = 'COMPLETED',
+			completed_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'PRINTING'
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+	`
+
+	err = tx.QueryRow(ctx, query, jobID).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvalidJobStatus
+		}
+		return nil, err
+	}
+
+	// Update waiting list entry if present
+	_, _ = tx.Exec(
+		ctx,
+		`
+		UPDATE waiting_list
+		SET
+			status = 'COMPLETED',
+			completed_at = NOW()
+		WHERE print_job_id = $1
+		`,
+		job.ID,
+	)
+
+	if job.UserID != nil {
+		err = insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"JOB_COMPLETED",
+			"Your print job is ready",
+			"Your document has finished printing.",
+			map[string]any{
+				"print_job_id": job.ID,
+				"station_id":   job.StationID,
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &job, nil
+}
+
+func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
+	ctx context.Context,
+	jobID string,
+) (*model.WaitingListEntry, *model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var job model.PrintJob
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE print_jobs
+		SET
+			status = 'OWNER_ABSENT',
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'CALLED'
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		`,
+		jobID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrInvalidJobStatus
+		}
+		return nil, nil, err
+	}
+
+	// Ensure counter row exists
+	_, err = tx.Exec(
+		ctx,
+		`
+		INSERT INTO station_waiting_counters (
+			station_id,
+			last_waiting_number
+		)
+		VALUES ($1, 0)
+		ON CONFLICT (station_id) DO NOTHING
+		`,
+		job.StationID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var lastWaiting int
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT last_waiting_number
+		FROM station_waiting_counters
+		WHERE station_id = $1
+		FOR UPDATE
+		`,
+		job.StationID,
+	).Scan(&lastWaiting)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	nextWaiting := lastWaiting + 1
+
+	_, err = tx.Exec(
+		ctx,
+		`
+		UPDATE station_waiting_counters
+		SET last_waiting_number = $1,
+		    updated_at = NOW()
+		WHERE station_id = $2
+		`,
+		nextWaiting,
+		job.StationID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var entry model.WaitingListEntry
+	err = tx.QueryRow(
+		ctx,
+		`
+		INSERT INTO waiting_list (
+			print_job_id,
+			waiting_number,
+			status
+		)
+		VALUES ($1, $2, 'WAITING')
+		RETURNING
+			id,
+			print_job_id,
+			waiting_number,
+			status,
+			created_at,
+			called_at,
+			completed_at
+		`,
+		job.ID,
+		nextWaiting,
+	).Scan(
+		&entry.ID,
+		&entry.PrintJobID,
+		&entry.WaitingNumber,
+		&entry.Status,
+		&entry.CreatedAt,
+		&entry.CalledAt,
+		&entry.CompletedAt,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if job.UserID != nil {
+		err = insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"CUSTOMER_ABSENT",
+			"You were marked absent",
+			"You were not present when called. You have been placed in the waiting list.",
+			map[string]any{
+				"print_job_id":   job.ID,
+				"station_id":     job.StationID,
+				"waiting_number": entry.WaitingNumber,
+			},
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	return &entry, &job, nil
+}
+
+func (r *QueueRepository) CallNextWaiting(
+	ctx context.Context,
+	stationID string,
+) (*model.PrintJob, *model.WaitingListEntry, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var (
+		job   model.PrintJob
+		entry model.WaitingListEntry
+	)
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT
+			w.id,
+			w.print_job_id,
+			w.waiting_number,
+			w.status,
+			w.created_at,
+			w.called_at,
+			w.completed_at
+		FROM waiting_list w
+		INNER JOIN print_jobs p
+			ON p.id = w.print_job_id
+		WHERE p.station_id = $1
+		  AND w.status = 'WAITING'
+		ORDER BY w.waiting_number ASC
+		LIMIT 1
+		FOR UPDATE OF w
+		`,
+		stationID,
+	).Scan(
+		&entry.ID,
+		&entry.PrintJobID,
+		&entry.WaitingNumber,
+		&entry.Status,
+		&entry.CreatedAt,
+		&entry.CalledAt,
+		&entry.CompletedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrNoWaitingEntry
+		}
+		return nil, nil, err
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE waiting_list
+		SET
+			status = 'CALLED',
+			called_at = NOW()
+		WHERE id = $1
+		RETURNING
+			id,
+			print_job_id,
+			waiting_number,
+			status,
+			created_at,
+			called_at,
+			completed_at
+		`,
+		entry.ID,
+	).Scan(
+		&entry.ID,
+		&entry.PrintJobID,
+		&entry.WaitingNumber,
+		&entry.Status,
+		&entry.CreatedAt,
+		&entry.CalledAt,
+		&entry.CompletedAt,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE print_jobs
+		SET
+			status = 'CALLED',
+			called_at = NOW(),
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'OWNER_ABSENT'
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		`,
+		entry.PrintJobID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if job.UserID != nil {
+		err = insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"WAITING_CALLED",
+			"Your waiting turn has been called",
+			"Please proceed to the printing station.",
+			map[string]any{
+				"print_job_id":   job.ID,
+				"station_id":     job.StationID,
+				"waiting_number": entry.WaitingNumber,
+			},
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	return &job, &entry, nil
+}
+
+func (r *QueueRepository) GetWaitingList(
+	ctx context.Context,
+	stationID string,
+) ([]model.WaitingListEntry, error) {
+	query := `
+		SELECT
+			w.id,
+			w.print_job_id,
+			w.waiting_number,
+			w.status,
+			w.created_at,
+			w.called_at,
+			w.completed_at
+		FROM waiting_list w
+		INNER JOIN print_jobs p
+			ON p.id = w.print_job_id
+		WHERE p.station_id = $1
+		  AND w.status = 'WAITING'
+		ORDER BY w.waiting_number ASC
+	`
+
+	rows, err := r.db.Query(ctx, query, stationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := make([]model.WaitingListEntry, 0)
+	for rows.Next() {
+		var entry model.WaitingListEntry
+		if err := rows.Scan(
+			&entry.ID,
+			&entry.PrintJobID,
+			&entry.WaitingNumber,
+			&entry.Status,
+			&entry.CreatedAt,
+			&entry.CalledAt,
+			&entry.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+
+	return entries, nil
+}
+
+func (r *QueueRepository) GetTrackingByID(
+	ctx context.Context,
+	jobID string,
+	userID string,
+) (*model.PrintJobTrackingResponse, error) {
+	query := `
+		SELECT
+			p.id,
+			p.station_id,
+			s.name AS station_name,
+			f.original_filename,
+			p.serial_number,
+			w.waiting_number,
+			p.status,
+			p.copies,
+			p.color_mode,
+			p.paper_size,
+			p.double_sided,
+			p.total_pages,
+			p.created_at,
+			p.called_at,
+			p.started_at,
+			p.completed_at,
+			CASE
+				WHEN p.status = 'QUEUED' THEN (
+					SELECT COUNT(*)
+					FROM print_jobs q
+					WHERE q.station_id = p.station_id
+					  AND q.status = 'QUEUED'
+					  AND q.serial_number < p.serial_number
+				) + 1
+				ELSE NULL
+			END AS queue_position,
+			(
+				SELECT COALESCE(MAX(c.serial_number), 0)
+				FROM print_jobs c
+				WHERE c.station_id = p.station_id
+				  AND c.status = 'COMPLETED'
+			) AS last_finished_serial
+		FROM print_jobs p
+		JOIN print_stations s
+			ON s.id = p.station_id
+		LEFT JOIN waiting_list w
+			ON w.print_job_id = p.id
+		LEFT JOIN LATERAL (
+			SELECT original_filename
+			FROM print_job_files
+			WHERE print_job_id = p.id
+			ORDER BY created_at ASC
+			LIMIT 1
+		) f ON true
+		WHERE p.id = $1
+		  AND (p.user_id = $2 OR p.user_id IS NULL)
+	`
+
+	row := r.db.QueryRow(ctx, query, jobID, userID)
+	return scanTrackingRow(row)
+}
+
+func (r *QueueRepository) GetUserJobs(
+	ctx context.Context,
+	userID string,
+	limit int,
+	offset int,
+) ([]model.PrintJobTrackingResponse, error) {
+	query := `
+		SELECT
+			p.id,
+			p.station_id,
+			s.name AS station_name,
+			f.original_filename,
+			p.serial_number,
+			w.waiting_number,
+			p.status,
+			p.copies,
+			p.color_mode,
+			p.paper_size,
+			p.double_sided,
+			p.total_pages,
+			p.created_at,
+			p.called_at,
+			p.started_at,
+			p.completed_at,
+			CASE
+				WHEN p.status = 'QUEUED' THEN (
+					SELECT COUNT(*)
+					FROM print_jobs q
+					WHERE q.station_id = p.station_id
+					  AND q.status = 'QUEUED'
+					  AND q.serial_number < p.serial_number
+				) + 1
+				ELSE NULL
+			END AS queue_position,
+			(
+				SELECT COALESCE(MAX(c.serial_number), 0)
+				FROM print_jobs c
+				WHERE c.station_id = p.station_id
+				  AND c.status = 'COMPLETED'
+			) AS last_finished_serial
+		FROM print_jobs p
+		JOIN print_stations s
+			ON s.id = p.station_id
+		LEFT JOIN waiting_list w
+			ON w.print_job_id = p.id
+		LEFT JOIN LATERAL (
+			SELECT original_filename
+			FROM print_job_files
+			WHERE print_job_id = p.id
+			ORDER BY created_at ASC
+			LIMIT 1
+		) f ON true
+		WHERE p.user_id = $1
+		ORDER BY p.created_at DESC
+		LIMIT $2 OFFSET $3
+	`
+
+	rows, err := r.db.Query(ctx, query, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	jobs := make([]model.PrintJobTrackingResponse, 0)
+	for rows.Next() {
+		job, err := scanTrackingRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, *job)
+	}
+
+	return jobs, nil
+}
+
+func (r *QueueRepository) ClaimGuestJobs(
+	ctx context.Context,
+	userID string,
+	jobIDs []string,
+) error {
+	if len(jobIDs) == 0 {
+		return nil
+	}
+
+	query := `
+		UPDATE print_jobs
+		SET user_id = $1,
+		    updated_at = NOW()
+		WHERE id = ANY($2)
+		  AND user_id IS NULL
+	`
+	_, err := r.db.Exec(ctx, query, userID, jobIDs)
+	return err
+}
+
+func (r *QueueRepository) DeleteJob(
+	ctx context.Context,
+	jobID string,
+	userID string,
+) error {
+	var query string
+	var args []any
+	if userID != "" {
+		query = `DELETE FROM print_jobs WHERE id = $1 AND user_id = $2`
+		args = []any{jobID, userID}
+	} else {
+		query = `DELETE FROM print_jobs WHERE id = $1 AND user_id IS NULL`
+		args = []any{jobID}
+	}
+
+	cmdTag, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrJobNotFound
+	}
+	return nil
+}
+
+func (r *QueueRepository) GetJobByID(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJob, error) {
+	query := `
+		SELECT
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages,
+			created_at,
+			called_at,
+			started_at,
+			completed_at,
+			updated_at
+		FROM print_jobs
+		WHERE id = $1
+	`
+	var job model.PrintJob
+	err := r.db.QueryRow(ctx, query, jobID).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&job.TotalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&job.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+func (r *QueueRepository) GetTrackingByIDPublic(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJobTrackingResponse, error) {
+	query := `
+		SELECT
+			p.id,
+			p.station_id,
+			s.name AS station_name,
+			f.original_filename,
+			p.serial_number,
+			w.waiting_number,
+			p.status,
+			p.copies,
+			p.color_mode,
+			p.paper_size,
+			p.double_sided,
+			p.total_pages,
+			p.created_at,
+			p.called_at,
+			p.started_at,
+			p.completed_at,
+			CASE
+				WHEN p.status = 'QUEUED' THEN (
+					SELECT COUNT(*)
+					FROM print_jobs q
+					WHERE q.station_id = p.station_id
+					  AND q.status = 'QUEUED'
+					  AND q.serial_number < p.serial_number
+				) + 1
+				ELSE NULL
+			END AS queue_position,
+			(
+				SELECT COALESCE(MAX(c.serial_number), 0)
+				FROM print_jobs c
+				WHERE c.station_id = p.station_id
+				  AND c.status = 'COMPLETED'
+			) AS last_finished_serial
+		FROM print_jobs p
+		JOIN print_stations s
+			ON s.id = p.station_id
+		LEFT JOIN waiting_list w
+			ON w.print_job_id = p.id
+		LEFT JOIN LATERAL (
+			SELECT original_filename
+			FROM print_job_files
+			WHERE print_job_id = p.id
+			ORDER BY created_at ASC
+			LIMIT 1
+		) f ON true
+		WHERE p.id = $1
+	`
+
+	row := r.db.QueryRow(ctx, query, jobID)
+	return scanTrackingRow(row)
+}
+
+func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
+	var job model.PrintJobTrackingResponse
+	var originalFilename *string
+	var status string
+	var totalPages pgtype.Int4
+	var queuePosition pgtype.Int8
+	var lastFinishedSerial pgtype.Int4
+
+	err := row.Scan(
+		&job.ID,
+		&job.StationID,
+		&job.StationName,
+		&originalFilename,
+		&job.SerialNumber,
+		&job.WaitingNumber,
+		&status,
+		&job.Copies,
+		&job.ColorMode,
+		&job.PaperSize,
+		&job.DoubleSided,
+		&totalPages,
+		&job.CreatedAt,
+		&job.CalledAt,
+		&job.StartedAt,
+		&job.CompletedAt,
+		&queuePosition,
+		&lastFinishedSerial,
+	)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrJobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	job.FileName = originalFilename
+	job.Status = model.PrintJobStatus(status)
+
+	if totalPages.Valid {
+		val := int(totalPages.Int32)
+		job.TotalPages = &val
+	}
+
+	if queuePosition.Valid {
+		pos := int(queuePosition.Int64)
+		job.QueuePosition = &pos
+	}
+
+	if lastFinishedSerial.Valid {
+		lastVal := int(lastFinishedSerial.Int32)
+		job.LastFinishedSerial = &lastVal
+	}
+
+	return &job, nil
+}
+
+func insertNotificationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID string,
+	notificationType string,
+	title string,
+	message string,
+	data any,
+) error {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`
+		INSERT INTO notifications (
+			user_id,
+			type,
+			title,
+			message,
+			data
+		)
+		VALUES ($1, $2, $3, $4, $5)
+		`,
+		userID,
+		notificationType,
+		title,
+		message,
+		payload,
+	)
+
+	return err
+}

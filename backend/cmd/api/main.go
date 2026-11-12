@@ -2,9 +2,6 @@ package main
 
 import (
 	"log"
-	"net/http"
-
-	"github.com/gin-gonic/gin"
 
 	"github.com/asifsamrat/printQ/backend/internal/config"
 	"github.com/asifsamrat/printQ/backend/internal/database"
@@ -12,92 +9,74 @@ import (
 	"github.com/asifsamrat/printQ/backend/internal/repository"
 	"github.com/asifsamrat/printQ/backend/internal/router"
 	"github.com/asifsamrat/printQ/backend/internal/service"
+	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
 )
 
 func main() {
 	cfg := config.Load()
 
-	if cfg.DatabaseURL == "" {
-		log.Fatal("DATABASE_URL is not configured")
-	}
-
-	if cfg.JWTSecret == "" {
-		log.Fatal("JWT_SECRET is not configured")
-	}
-
 	db, err := database.Connect(cfg.DatabaseURL)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("failed to connect to database: %v", err)
 	}
 	defer db.Close()
 
 	if err := database.RunMigrations(cfg.DatabaseURL); err != nil {
-		log.Fatal(err)
+		log.Printf("migration notice: %v", err)
 	}
 
 	// Repositories
 	userRepo := repository.NewUserRepository(db)
 	stationRepo := repository.NewStationRepository(db)
+	stationOperatorRepo := repository.NewStationOperatorRepository(db)
+	queueRepo := repository.NewQueueRepository(db)
+	notificationRepo := repository.NewNotificationRepository(db)
+	wsTicketRepo := repository.NewWebSocketTicketRepository(db)
+
+	// WebSocket Hub
+	hub := ws.NewHub()
+	go hub.Run()
+
+	// Storage Service
+	storagePath := cfg.StoragePath
+	if storagePath == "" {
+		storagePath = "./storage/uploads"
+	}
+	fileStorageService := service.NewFileStorageService(storagePath)
 
 	// Services
-	authService := service.NewAuthService(
-		userRepo,
-		cfg.JWTSecret,
-	)
-
-	stationService := service.NewStationService(
-		stationRepo,
-	)
+	authService := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.GoogleClientID)
+	stationService := service.NewStationService(stationRepo)
+	stationOperatorService := service.NewStationOperatorService(stationRepo, userRepo, stationOperatorRepo)
+	printJobService := service.NewPrintJobService(queueRepo, stationRepo, fileStorageService, hub)
+	notificationService := service.NewNotificationService(notificationRepo)
+	wsTicketService := service.NewWebSocketTicketService(wsTicketRepo)
 
 	// Handlers
-	authHandler := handler.NewAuthHandler(
-		authService,
-	)
+	authHandler := handler.NewAuthHandler(authService)
+	userHandler := handler.NewUserHandler(userRepo, authService)
+	stationHandler := handler.NewStationHandler(stationService)
+	stationOperatorHandler := handler.NewStationOperatorHandler(stationOperatorService)
+	printJobHandler := handler.NewPrintJobHandler(printJobService)
+	notificationHandler := handler.NewNotificationHandler(notificationService)
+	wsTicketHandler := handler.NewWebSocketTicketHandler(wsTicketService)
+	wsHandler := handler.NewWebSocketHandler(hub, stationOperatorRepo, wsTicketService)
 
-	userHandler := handler.NewUserHandler(
-		userRepo,
-	)
-
-	stationHandler := handler.NewStationHandler(
-		stationService,
-	)
-
-	// Gin
-	r := gin.Default()
-
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status": "ok",
-		})
-	})
-
-	r.GET("/health/db", func(c *gin.Context) {
-		if err := db.Ping(c.Request.Context()); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"status": "database unavailable",
-			})
-			return
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"status": "database ok",
-		})
-	})
-
-	router.Setup(
-		r,
+	// Router setup
+	r := router.SetupRouter(
+		&cfg,
 		authHandler,
 		userHandler,
 		stationHandler,
-		cfg.JWTSecret,
+		stationOperatorHandler,
+		printJobHandler,
+		notificationHandler,
+		wsHandler,
+		wsTicketHandler,
 	)
 
-	log.Printf(
-		"PrintQ API running on port %s",
-		cfg.Port,
-	)
-
+	log.Printf("server running on port %s", cfg.Port)
 	if err := r.Run(":" + cfg.Port); err != nil {
-		log.Fatal(err)
+		log.Fatalf("server failed: %v", err)
 	}
 }

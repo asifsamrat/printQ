@@ -33,4 +33,7 @@ export interface PrintJob {
   double_sided: boolean;
   total_pages?: number | null;
   created_at: string;
+  called_at?: string;
+  started_at?: string;
+  completed_at?: string;
 }

@@ -23,6 +23,7 @@ export interface RegisterRequest {
 // Expected login API response.
 // Adjust these fields if your Go backend uses different JSON names.
 export interface LoginResponse {
-  token: string;
+  access_token?: string;
+  token?: string;
   user: User;
 }

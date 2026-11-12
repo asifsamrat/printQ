@@ -1,8 +1,9 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, FileText, Upload, Printer, X } from "lucide-react";
+import { ArrowLeft, FileText, Upload, Printer, X, Info } from "lucide-react";
 
 import { createPrintJob } from "../../api/printJobApi";
+import { useAuth } from "../../context/AuthContext";
 import type { ColorMode, PaperSize } from "../../types/printJob";
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
@@ -12,6 +13,7 @@ const ALLOWED_EXTENSIONS = [".pdf", ".doc", ".docx", ".jpg", ".jpeg", ".png"];
 export default function UploadPrintJobPage() {
   const { stationId } = useParams<{ stationId: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [file, setFile] = useState<File | null>(null);
@@ -96,6 +98,20 @@ export default function UploadPrintJobPage() {
         file,
       });
 
+      // If submitted as guest, record ID into localStorage for claiming later
+      if (!user && job?.id) {
+        try {
+          const stored = localStorage.getItem("guest_job_ids");
+          const ids = stored ? JSON.parse(stored) : [];
+          if (!ids.includes(job.id)) {
+            ids.push(job.id);
+            localStorage.setItem("guest_job_ids", JSON.stringify(ids));
+          }
+        } catch (e) {
+          console.error("Failed to store guest job id:", e);
+        }
+      }
+
       navigate(`/customer/jobs/${job.id}`, {
         replace: true,
         state: { job },
@@ -132,6 +148,19 @@ export default function UploadPrintJobPage() {
           <p className="mt-2 text-sm text-slate-500">
             Choose your file and configure your printing preferences.
           </p>
+
+          {!user && (
+            <div className="mt-4 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              <Info className="h-5 w-5 shrink-0 text-amber-600" />
+              <div>
+                <strong>Sending as a guest:</strong> You do not need to log in to print! If you want your documents saved to your history later, simply{" "}
+                <Link to="/login" className="font-semibold underline hover:text-amber-950">
+                  sign in or create an account
+                </Link>
+                .
+              </div>
+            </div>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="mt-8 space-y-6">

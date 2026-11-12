@@ -1,15 +1,17 @@
 import { Link } from "react-router-dom";
-import { MapPin, Phone, ArrowRight } from "lucide-react";
+import { MapPin, Phone, ArrowRight, Bookmark } from "lucide-react";
 
 import type { PrintStation } from "../../types/station";
 
 interface Props {
   station: PrintStation;
+  isSaved?: boolean;
+  onToggleSave?: (stationId: string) => void;
 }
 
-export default function StationCard({ station }: Props) {
+export default function StationCard({ station, isSaved, onToggleSave }: Props) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+    <div className="relative rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
@@ -27,8 +29,25 @@ export default function StationCard({ station }: Props) {
           </span>
         </div>
 
-        <div className="rounded-lg bg-primary-50 p-3 text-primary-700">
-          <MapPin size={22} />
+        <div className="flex items-center gap-2">
+          {onToggleSave && (
+            <button
+              onClick={() => onToggleSave(station.id)}
+              className={`rounded-lg p-2 transition ${
+                isSaved
+                  ? "bg-amber-50 text-amber-600 hover:bg-amber-100"
+                  : "bg-slate-50 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              }`}
+              title={isSaved ? "Remove from saved stations" : "Save this station"}
+              type="button"
+            >
+              <Bookmark size={18} fill={isSaved ? "currentColor" : "none"} />
+            </button>
+          )}
+
+          <div className="rounded-lg bg-primary-50 p-2.5 text-primary-700">
+            <MapPin size={20} />
+          </div>
         </div>
       </div>
 

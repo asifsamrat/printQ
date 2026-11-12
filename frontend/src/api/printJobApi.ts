@@ -1,8 +1,12 @@
 import api from "./axios";
-import type { CreatePrintJobRequest, PrintJob } from "../types/printJob";
+import type {
+  CreatePrintJobRequest,
+  PrintJob,
+} from "../types/printJob";
+import type { PrintJobTracking } from "../types/printJobTracking";
 
 export async function createPrintJob(
-  data: CreatePrintJobRequest,
+  data: CreatePrintJobRequest
 ): Promise<PrintJob> {
   const formData = new FormData();
 
@@ -18,7 +22,54 @@ export async function createPrintJob(
 
   formData.append("file", data.file);
 
-  const response = await api.post<PrintJob>("/print-jobs", formData);
+  const response = await api.post<{ job: PrintJob } | PrintJob>(
+    "/print-jobs",
+    formData
+  );
 
+  if ("job" in response.data) {
+    return response.data.job;
+  }
+  return response.data;
+}
+
+export async function getPrintJob(
+  jobId: string
+): Promise<PrintJobTracking> {
+  const response = await api.get<PrintJobTracking>(
+    `/print-jobs/${jobId}/tracking`
+  );
+
+  return response.data;
+}
+
+export interface PrintJobHistoryResponse {
+  jobs: PrintJobTracking[];
+}
+
+export async function getMyPrintJobs(
+  limit = 20,
+  offset = 0
+): Promise<PrintJobHistoryResponse> {
+  const response = await api.get<PrintJobHistoryResponse>(
+    "/print-jobs/me",
+    {
+      params: { limit, offset },
+    }
+  );
+
+  return response.data;
+}
+
+export async function claimPrintJobs(jobIds: string[]): Promise<{ message: string; claimed: number }> {
+  const response = await api.post<{ message: string; claimed: number }>(
+    "/print-jobs/claim",
+    { job_ids: jobIds }
+  );
+  return response.data;
+}
+
+export async function deletePrintJob(jobId: string): Promise<{ message: string }> {
+  const response = await api.delete<{ message: string }>(`/print-jobs/${jobId}`);
   return response.data;
 }

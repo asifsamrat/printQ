@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import api from "../api/axios";
+import { claimPrintJobs } from "../api/printJobApi";
 import type {
   LoginRequest,
   LoginResponse,
@@ -18,11 +19,28 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   login: (data: LoginRequest) => Promise<void>;
+  loginWithGoogle: (credential: string) => Promise<void>;
   register: (data: RegisterRequest) => Promise<void>;
+  switchRole: (role: "CUSTOMER" | "OPERATOR" | "ADMIN") => Promise<void>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+// Helper to claim stored guest jobs upon login
+async function checkAndClaimGuestJobs() {
+  try {
+    const raw = localStorage.getItem("guest_job_ids");
+    if (!raw) return;
+    const jobIds = JSON.parse(raw) as string[];
+    if (Array.isArray(jobIds) && jobIds.length > 0) {
+      await claimPrintJobs(jobIds);
+      localStorage.removeItem("guest_job_ids");
+    }
+  } catch (err) {
+    console.error("Failed to auto-claim guest jobs:", err);
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -46,16 +64,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (data: LoginRequest) => {
     const response = await api.post<LoginResponse>("/auth/login", data);
 
-    const { token, user } = response.data;
+    const token = response.data.access_token || response.data.token || "";
+    const user = response.data.user;
 
     localStorage.setItem("access_token", token);
     localStorage.setItem("user", JSON.stringify(user));
 
     setUser(user);
+    await checkAndClaimGuestJobs();
+  };
+
+  const loginWithGoogle = async (credential: string) => {
+    const response = await api.post<LoginResponse>("/auth/google", {
+      credential,
+    });
+
+    const token = response.data.access_token || response.data.token || "";
+    const user = response.data.user;
+
+    localStorage.setItem("access_token", token);
+    localStorage.setItem("user", JSON.stringify(user));
+
+    setUser(user);
+    await checkAndClaimGuestJobs();
   };
 
   const register = async (data: RegisterRequest) => {
     await api.post("/auth/register", data);
+  };
+
+  const switchRole = async (targetRole: "CUSTOMER" | "OPERATOR" | "ADMIN") => {
+    const response = await api.post<LoginResponse>("/users/switch-mode", {
+      role: targetRole,
+    });
+
+    const token = response.data.access_token || response.data.token || "";
+    const updatedUser = response.data.user;
+
+    localStorage.setItem("access_token", token);
+    localStorage.setItem("user", JSON.stringify(updatedUser));
+    setUser(updatedUser);
   };
 
   const logout = () => {
@@ -65,7 +113,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, loginWithGoogle, register, switchRole, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );

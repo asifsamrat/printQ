@@ -24,9 +24,9 @@ type User struct {
 
 type RegisterRequest struct {
 	Name     string `json:"name" binding:"required,min=2,max=100"`
-	Email    string `json:"email,omitempty"`
-	Phone    string `json:"phone,omitempty"`
-	Password string `json:"password" binding:"required,min=6"`
+	Email    string `json:"email" binding:"omitempty,email"`
+	Phone    string `json:"phone" binding:"omitempty,min=6,max=20"`
+	Password string `json:"password" binding:"required,min=8,max=100"`
 }
 
 type LoginRequest struct {
@@ -34,11 +34,15 @@ type LoginRequest struct {
 	Password   string `json:"password" binding:"required"`
 }
 
+type GoogleLoginRequest struct {
+	Credential string `json:"credential" binding:"required"`
+}
+
 type AuthResponse struct {
-	User        User   `json:"user"`
 	AccessToken string `json:"access_token"`
+	User        User   `json:"user"`
 }
 
 type UpdateUserRoleRequest struct {
-    Role UserRole `json:"role" binding:"required"`
+	Role UserRole `json:"role" binding:"required"`
 }

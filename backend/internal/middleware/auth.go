@@ -93,3 +93,42 @@ func AuthRequired(jwtSecret string) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+func OptionalAuth(jwtSecret string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		authHeader := c.GetHeader("Authorization")
+		if authHeader == "" {
+			c.Next()
+			return
+		}
+
+		tokenString, err := service.ExtractBearerToken(authHeader)
+		if err != nil {
+			c.Next()
+			return
+		}
+
+		token, err := jwt.Parse(
+			tokenString,
+			func(token *jwt.Token) (interface{}, error) {
+				if token.Method != jwt.SigningMethodHS256 {
+					return nil, jwt.ErrSignatureInvalid
+				}
+				return []byte(jwtSecret), nil
+			},
+		)
+
+		if err == nil && token.Valid {
+			if claims, ok := token.Claims.(jwt.MapClaims); ok {
+				if userID, ok := claims["sub"].(string); ok && strings.TrimSpace(userID) != "" {
+					c.Set("user_id", userID)
+				}
+				if role, ok := claims["role"].(string); ok {
+					c.Set("user_role", role)
+				}
+			}
+		}
+
+		c.Next()
+	}
+}

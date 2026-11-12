@@ -15,17 +15,20 @@ import (
 )
 
 type AuthService struct {
-	userRepo  *repository.UserRepository
-	jwtSecret string
+	userRepo       *repository.UserRepository
+	jwtSecret      string
+	googleClientID string
 }
 
 func NewAuthService(
 	userRepo *repository.UserRepository,
 	jwtSecret string,
+	googleClientID string,
 ) *AuthService {
 	return &AuthService{
-		userRepo:  userRepo,
-		jwtSecret: jwtSecret,
+		userRepo:       userRepo,
+		jwtSecret:      jwtSecret,
+		googleClientID: googleClientID,
 	}
 }
 
@@ -122,6 +125,101 @@ func (s *AuthService) Login(
 	}, nil
 }
 
+type GoogleClaims struct {
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	Name          string `json:"name"`
+	Picture       string `json:"picture"`
+	GivenName     string `json:"given_name"`
+	FamilyName    string `json:"family_name"`
+	jwt.RegisteredClaims
+}
+
+func (s *AuthService) GoogleLogin(
+	ctx context.Context,
+	credential string,
+) (*model.AuthResponse, error) {
+	// Parse Google JWT unverified first to get claims (standard OpenID Connect format)
+	token, _, err := new(jwt.Parser).ParseUnverified(credential, &GoogleClaims{})
+	if err != nil {
+		return nil, errors.New("invalid google token format")
+	}
+
+	claims, ok := token.Claims.(*GoogleClaims)
+	if !ok || claims.Email == "" {
+		return nil, errors.New("invalid google token claims")
+	}
+
+	// Verify audience matches configured Google Client ID if configured
+	if s.googleClientID != "" {
+		audMatched := false
+		for _, aud := range claims.Audience {
+			if aud == s.googleClientID {
+				audMatched = true
+				break
+			}
+		}
+		if !audMatched {
+			return nil, errors.New("google client ID mismatch")
+		}
+	}
+
+	// Verify token is not expired
+	if claims.ExpiresAt != nil && claims.ExpiresAt.Time.Before(time.Now()) {
+		return nil, errors.New("google token has expired")
+	}
+
+	// Find user by email or create new account
+	user, err := s.userRepo.FindByEmail(ctx, claims.Email)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			name := claims.Name
+			if name == "" {
+				name = strings.Split(claims.Email, "@")[0]
+			}
+
+			// Generate random password hash for OAuth accounts
+			randomPassword := fmt.Sprintf("oauth_%d_%s", time.Now().UnixNano(), claims.Email)
+			hash, err := bcrypt.GenerateFromPassword([]byte(randomPassword), bcrypt.DefaultCost)
+			if err != nil {
+				return nil, fmt.Errorf("generate hash: %w", err)
+			}
+
+			emailStr := claims.Email
+			newUser := &model.User{
+				Name:         name,
+				Email:        &emailStr,
+				PasswordHash: string(hash),
+				Role:         model.RoleCustomer,
+			}
+
+			if err := s.userRepo.Create(ctx, newUser); err != nil {
+				return nil, fmt.Errorf("create google user: %w", err)
+			}
+
+			user = newUser
+		} else {
+			return nil, err
+		}
+	}
+
+	if !user.IsActive {
+		return nil, errors.New("user account is disabled")
+	}
+
+	jwtToken, err := s.generateToken(user)
+	if err != nil {
+		return nil, err
+	}
+
+	user.PasswordHash = ""
+
+	return &model.AuthResponse{
+		User:        *user,
+		AccessToken: jwtToken,
+	}, nil
+}
+
 func (s *AuthService) generateToken(
 	user *model.User,
 ) (string, error) {
@@ -152,16 +250,50 @@ func ExtractBearerToken(header string) (string, error) {
 }
 
 func (s *AuthService) UpdateUserRole(
-    ctx context.Context,
-    userID string,
-    role model.UserRole,
+	ctx context.Context,
+	userID string,
+	role model.UserRole,
 ) error {
+	if role != model.RoleCustomer &&
+		role != model.RoleOperator &&
+		role != model.RoleAdmin {
+		return errors.New("invalid user role")
+	}
 
-    if role != model.RoleCustomer &&
-        role != model.RoleOperator &&
-        role != model.RoleAdmin {
-        return errors.New("invalid user role")
-    }
+	return s.userRepo.UpdateRole(ctx, userID, role)
+}
 
-    return s.userRepo.UpdateRole(ctx, userID, role)
+func (s *AuthService) SwitchRole(
+	ctx context.Context,
+	userID string,
+	targetRole model.UserRole,
+) (*model.AuthResponse, error) {
+	if targetRole != model.RoleCustomer &&
+		targetRole != model.RoleOperator &&
+		targetRole != model.RoleAdmin {
+		return nil, errors.New("invalid user role")
+	}
+
+	user, err := s.userRepo.FindByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if user.Role != targetRole {
+		if err := s.userRepo.UpdateRole(ctx, userID, targetRole); err != nil {
+			return nil, err
+		}
+		user.Role = targetRole
+	}
+
+	token, err := s.generateToken(user)
+	if err != nil {
+		return nil, err
+	}
+
+	user.PasswordHash = ""
+	return &model.AuthResponse{
+		User:        *user,
+		AccessToken: token,
+	}, nil
 }

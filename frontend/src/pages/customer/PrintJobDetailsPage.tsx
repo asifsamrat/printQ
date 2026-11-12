@@ -1,97 +1,246 @@
-import { useLocation, useParams, Link } from "react-router-dom";
-import { CheckCircle2, Clock, Printer } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Printer,
+  RefreshCw,
+  AlertCircle,
+  Wifi,
+  WifiOff,
+  UserCheck,
+} from "lucide-react";
 
-import type { PrintJob } from "../../types/printJob";
+import { getPrintJob } from "../../api/printJobApi";
+import { useAuth } from "../../context/AuthContext";
+import type { PrintJobTracking } from "../../types/printJobTracking";
+import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWebSocket";
+
+const statusLabels: Record<string, string> = {
+  QUEUED: "Waiting in normal queue",
+  CALLED: "Your turn has been called",
+  PRINTING: "Printing in progress",
+  COMPLETED: "Printing completed",
+  OWNER_ABSENT: "Moved to waiting list",
+  CANCELLED: "Job cancelled",
+  FAILED: "Printing failed",
+};
 
 export default function PrintJobDetailsPage() {
   const { jobId } = useParams<{ jobId: string }>();
-  const location = useLocation();
+  const { user } = useAuth();
 
-  const job = location.state?.job as PrintJob | undefined;
+  const [job, setJob] = useState<PrintJobTracking | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  if (!job) {
+  const loadJob = useCallback(async () => {
+    if (!jobId) {
+      setError("Invalid job ID.");
+      setLoading(false);
+      return;
+    }
+
+    try {
+      setError("");
+      const data = await getPrintJob(jobId);
+      setJob(data);
+    } catch (err) {
+      console.error("Failed to load print job:", err);
+      setError("Unable to retrieve this print job.");
+    } finally {
+      setLoading(false);
+    }
+  }, [jobId]);
+
+  useEffect(() => {
+    loadJob();
+  }, [loadJob]);
+
+  // Connect live WebSocket updates for customer
+  const handleWebSocketEvent = useCallback(
+    (event: WebSocketEvent) => {
+      if (
+        event.type === "JOB_CALLED" ||
+        event.type === "JOB_PRINTING" ||
+        event.type === "JOB_COMPLETED" ||
+        event.type === "CUSTOMER_ABSENT" ||
+        event.type === "WAITING_CALLED"
+      ) {
+        loadJob();
+      }
+    },
+    [loadJob]
+  );
+
+  const { isConnected } = usePrintQWebSocket({
+    onEvent: handleWebSocketEvent,
+    enabled: true,
+  });
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-10 text-center text-slate-500">
+        Loading print job...
+      </div>
+    );
+  }
+
+  if (error || !job) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 p-5">
         <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-sm">
-          <Printer className="mx-auto text-slate-400" size={35} />
-
-          <h1 className="mt-4 text-xl font-bold">Print job submitted</h1>
-
-          <p className="mt-2 text-sm text-slate-500">
-            Your job ID is {jobId}. Open your job list to view its latest
-            status.
-          </p>
-
-          <Link
-            to="/customer"
-            className="mt-6 inline-block rounded-lg bg-primary-600 px-5 py-3 font-semibold text-white"
+          <p className="text-red-600">{error || "Job not found."}</p>
+          <button
+            onClick={loadJob}
+            className="mt-5 rounded-lg bg-blue-600 px-5 py-3 text-white hover:bg-blue-700"
           >
-            Back to dashboard
-          </Link>
+            Try again
+          </button>
         </div>
       </main>
     );
   }
 
+  const isWaiting = job.status === "OWNER_ABSENT";
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-8">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-        <CheckCircle2 size={58} className="mx-auto text-green-600" />
+    <main className="min-h-screen bg-slate-50 px-4 py-8">
+      <div className="mx-auto max-w-2xl space-y-6">
+        <div className="flex items-center justify-between">
+          <Link
+            to="/customer/jobs"
+            className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-blue-700"
+          >
+            <ArrowLeft size={18} />
+            My print jobs
+          </Link>
 
-        <h1 className="mt-5 text-2xl font-bold text-slate-900">
-          Print job submitted!
-        </h1>
-
-        <p className="mt-2 text-sm text-slate-500">
-          Your document has been added to the print station queue.
-        </p>
-
-        <div className="mt-8 rounded-xl bg-primary-50 p-6">
-          <p className="text-sm font-medium text-primary-700">
-            Your queue serial number
-          </p>
-
-          <p className="mt-2 text-5xl font-bold text-primary-800">
-            {job.serial_number ?? "—"}
-          </p>
-
-          <div className="mt-4 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700">
-            <Clock size={16} />
-            {job.status}
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            {isConnected ? (
+              <span className="inline-flex items-center gap-1 text-emerald-600">
+                <Wifi size={14} /> Live
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                <WifiOff size={14} /> Connecting...
+              </span>
+            )}
+            <button
+              onClick={loadJob}
+              className="rounded p-1 hover:bg-slate-200"
+              title="Refresh"
+            >
+              <RefreshCw size={14} />
+            </button>
           </div>
         </div>
 
-        <div className="mt-6 space-y-2 text-left text-sm text-slate-600">
-          <p>
-            <strong>Job ID:</strong> {job.id}
-          </p>
-          <p>
-            <strong>Copies:</strong> {job.copies}
-          </p>
-          <p>
-            <strong>Paper:</strong> {job.paper_size}
-          </p>
-          <p>
-            <strong>Color:</strong> {job.color_mode}
-          </p>
-          <p>
-            <strong>Double-sided:</strong> {job.double_sided ? "Yes" : "No"}
-          </p>
-        </div>
+        <section className="overflow-hidden rounded-2xl bg-white p-6 shadow-sm">
+          {!user && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-5 w-5 text-blue-600 shrink-0" />
+                <span>
+                  Tracked as guest. <strong>Want to save this to your account?</strong> Sign in now to associate this document.
+                </span>
+              </div>
+              <Link
+                to="/login"
+                className="ml-4 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Log In / Register
+              </Link>
+            </div>
+          )}
 
-        <Link
-          to={`/customer/jobs/${job.id}`}
-          className="mt-8 block w-full rounded-lg bg-primary-600 px-5 py-3 font-semibold text-white hover:bg-primary-700"
-        >
-          Track my print job
-        </Link>
+          <div className="border-b border-slate-100 pb-5">
+            <h1 className="text-xl font-bold text-slate-900">{job.station_name}</h1>
+            <p className="text-sm text-slate-500">Job ID: {job.id}</p>
+          </div>
 
-        <Link
-          to="/customer"
-          className="mt-4 inline-block text-sm font-medium text-slate-500 hover:text-primary-700"
-        >
-          Back to dashboard
-        </Link>
+          <div className="my-6 flex flex-col items-center justify-center rounded-xl bg-slate-50 p-6 text-center">
+            {isWaiting ? (
+              <>
+                <span className="text-xs font-semibold uppercase tracking-wider text-amber-600">
+                  Waiting Number
+                </span>
+                <span className="mt-1 text-4xl font-extrabold text-amber-700">
+                  #{job.waiting_number ?? "—"}
+                </span>
+                <p className="mt-2 text-xs text-slate-500">
+                  You missed your serial call. Please show this waiting number to the operator.
+                </p>
+              </>
+            ) : (
+              <>
+                <span className="text-xs font-semibold uppercase tracking-wider text-blue-600">
+                  Serial Number
+                </span>
+                <span className="mt-1 text-5xl font-extrabold text-slate-900">
+                  #{job.serial_number ?? "—"}
+                </span>
+                {job.queue_position !== null && job.queue_position !== undefined && (
+                  <p className="mt-2 text-sm font-medium text-slate-600">
+                    Queue position:{" "}
+                    <span className="font-bold text-slate-900">
+                      {job.queue_position === 1 ? "Next in line!" : job.queue_position}
+                    </span>
+                  </p>
+                )}
+
+                {job.last_finished_serial !== undefined && job.last_finished_serial !== null && (
+                  <p className="mt-1 text-xs font-medium text-slate-500">
+                    Finished until:{" "}
+                    <span className="font-bold text-emerald-700">
+                      {job.last_finished_serial > 0 ? `Serial #${job.last_finished_serial}` : "None yet"}
+                    </span>
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between rounded-lg border border-slate-100 p-4">
+              <span className="text-sm font-medium text-slate-600">Current Status</span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                {job.status === "COMPLETED" ? (
+                  <CheckCircle2 size={14} />
+                ) : job.status === "PRINTING" ? (
+                  <Printer size={14} />
+                ) : job.status === "OWNER_ABSENT" ? (
+                  <AlertCircle size={14} />
+                ) : (
+                  <Clock size={14} />
+                )}
+                {statusLabels[job.status] || job.status}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div className="rounded-lg bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Copies</span>
+                <p className="font-semibold text-slate-800">{job.copies}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Color Mode</span>
+                <p className="font-semibold text-slate-800">{job.color_mode}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Paper Size</span>
+                <p className="font-semibold text-slate-800">{job.paper_size}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <span className="text-xs text-slate-500">Double Sided</span>
+                <p className="font-semibold text-slate-800">
+                  {job.double_sided ? "Yes" : "No"}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
   );

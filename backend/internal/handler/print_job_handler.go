@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 
@@ -69,19 +70,32 @@ func (h *PrintJobHandler) Create(c *gin.Context) {
 		return
 	}
 
-	fileHeader, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "file is required",
-		})
-		return
+	form, err := c.MultipartForm()
+	var fileHeaders []*multipart.FileHeader
+	if err == nil && form != nil {
+		if files, exists := form.File["files"]; exists && len(files) > 0 {
+			fileHeaders = files
+		} else if files, exists := form.File["file"]; exists && len(files) > 0 {
+			fileHeaders = files
+		}
 	}
 
-	job, err := h.service.CreateJob(
+	if len(fileHeaders) == 0 {
+		singleFile, singleErr := c.FormFile("file")
+		if singleErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "at least one file is required",
+			})
+			return
+		}
+		fileHeaders = append(fileHeaders, singleFile)
+	}
+
+	job, err := h.service.CreateJobWithFiles(
 		c.Request.Context(),
 		userID,
 		req,
-		fileHeader,
+		fileHeaders,
 	)
 
 	if err != nil {
@@ -413,4 +427,42 @@ func (h *PrintJobHandler) Delete(c *gin.Context) {
 		"message": "job deleted successfully",
 	})
 }
+
+func (h *PrintJobHandler) GetSummary(c *gin.Context) {
+	stationID := c.Param("id")
+	if stationID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "station id is required"})
+		return
+	}
+
+	summary, err := h.service.GetStationSummary(c.Request.Context(), stationID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get station summary"})
+		return
+	}
+
+	c.JSON(http.StatusOK, summary)
+}
+
+func (h *PrintJobHandler) DownloadFile(c *gin.Context) {
+	fileID := c.Param("fileId")
+	if fileID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "file id is required"})
+		return
+	}
+
+	file, err := h.service.GetJobFile(c.Request.Context(), fileID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		return
+	}
+
+	// Serve the file directly so it can be previewed in an iframe or image tag
+	if file.MimeType != "" {
+		c.Header("Content-Type", file.MimeType)
+	}
+	c.Header("Content-Disposition", "inline; filename=\""+file.OriginalName+"\"")
+	c.File(file.StoragePath)
+}
+
 

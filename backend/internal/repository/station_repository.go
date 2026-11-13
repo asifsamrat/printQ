@@ -44,7 +44,15 @@ func (r *StationRepository) Create(
 			updated_at
 	`
 
-	err := r.db.QueryRow(
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin create station tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	err = tx.QueryRow(
 		ctx,
 		query,
 		station.Name,
@@ -63,7 +71,30 @@ func (r *StationRepository) Create(
 		return fmt.Errorf("create print station: %w", err)
 	}
 
-	return nil
+	// Initialize queue counters for new station
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO station_queue_counters (station_id, last_serial_number)
+		 VALUES ($1, 0)
+		 ON CONFLICT (station_id) DO NOTHING`,
+		station.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("init station queue counter: %w", err)
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO station_waiting_counters (station_id, last_waiting_number)
+		 VALUES ($1, 0)
+		 ON CONFLICT (station_id) DO NOTHING`,
+		station.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("init station waiting counter: %w", err)
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (r *StationRepository) FindByID(
@@ -73,17 +104,20 @@ func (r *StationRepository) FindByID(
 
 	query := `
 		SELECT
-			id,
-			name,
-			description,
-			address,
-			phone,
-			is_open,
-			created_by,
-			created_at,
-			updated_at
-		FROM print_stations
-		WHERE id = $1
+			ps.id,
+			ps.name,
+			ps.description,
+			ps.address,
+			ps.phone,
+			ps.is_open,
+			ps.created_by,
+			u.email AS owner_email,
+			u.name AS owner_name,
+			ps.created_at,
+			ps.updated_at
+		FROM print_stations ps
+		LEFT JOIN users u ON u.id = ps.created_by
+		WHERE ps.id = $1
 	`
 
 	var station model.PrintStation
@@ -96,6 +130,8 @@ func (r *StationRepository) FindByID(
 		&station.Phone,
 		&station.IsOpen,
 		&station.CreatedBy,
+		&station.OwnerEmail,
+		&station.OwnerName,
 		&station.CreatedAt,
 		&station.UpdatedAt,
 	)
@@ -117,17 +153,20 @@ func (r *StationRepository) FindAll(
 
 	query := `
 		SELECT
-			id,
-			name,
-			description,
-			address,
-			phone,
-			is_open,
-			created_by,
-			created_at,
-			updated_at
-		FROM print_stations
-		ORDER BY created_at DESC
+			ps.id,
+			ps.name,
+			ps.description,
+			ps.address,
+			ps.phone,
+			ps.is_open,
+			ps.created_by,
+			u.email AS owner_email,
+			u.name AS owner_name,
+			ps.created_at,
+			ps.updated_at
+		FROM print_stations ps
+		LEFT JOIN users u ON u.id = ps.created_by
+		ORDER BY ps.created_at DESC
 	`
 
 	rows, err := r.db.Query(ctx, query)
@@ -150,6 +189,8 @@ func (r *StationRepository) FindAll(
 			&station.Phone,
 			&station.IsOpen,
 			&station.CreatedBy,
+			&station.OwnerEmail,
+			&station.OwnerName,
 			&station.CreatedAt,
 			&station.UpdatedAt,
 		)

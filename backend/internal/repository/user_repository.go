@@ -75,6 +75,27 @@ func (r *UserRepository) FindByID(ctx context.Context, id string) (*model.User, 
 	return r.scanUser(r.db.QueryRow(ctx, query, id))
 }
 
+func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, name string, role model.UserRole) error {
+	query := `
+		UPDATE users
+		SET name = $1,
+		    role = $2,
+		    updated_at = NOW()
+		WHERE id = $3
+	`
+
+	result, err := r.db.Exec(ctx, query, name, role, userID)
+	if err != nil {
+		return err
+	}
+
+	if result.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+
+	return nil
+}
+
 func (r *UserRepository) UpdateRole(ctx context.Context, userID string, role model.UserRole) error {
 	query := `
 		UPDATE users

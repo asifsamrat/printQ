@@ -10,6 +10,9 @@ import {
   Wifi,
   WifiOff,
   UserCheck,
+  FileText,
+  File,
+  Image as ImageIcon,
 } from "lucide-react";
 
 import { getPrintJob } from "../../api/printJobApi";
@@ -158,6 +161,53 @@ export default function PrintJobDetailsPage() {
           <div className="border-b border-slate-100 pb-5">
             <h1 className="text-xl font-bold text-slate-900">{job.station_name}</h1>
             <p className="text-sm text-slate-500">Job ID: {job.id}</p>
+
+            {/* Document(s) */}
+            <div className="mt-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Documents ({job.file_names && job.file_names.length > 0 ? job.file_names.length : 1})
+              </span>
+              <div className="mt-2 space-y-2">
+                {(job.file_names && job.file_names.length > 0
+                  ? job.file_names
+                  : job.file_name
+                  ? [job.file_name]
+                  : ["Document"]
+                ).map((fName, fIdx) => {
+                  const ext = fName.slice(fName.lastIndexOf(".")).toLowerCase();
+                  return (
+                    <div
+                      key={fIdx}
+                      className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-2 text-sm font-medium text-slate-800"
+                    >
+                      {ext === ".pdf" ? (
+                        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-red-200 bg-red-50 text-red-600">
+                          <FileText size={16} />
+                          <span className="absolute -bottom-1 -right-1 rounded bg-red-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+                            pdf
+                          </span>
+                        </span>
+                      ) : [".jpg", ".jpeg", ".png", ".webp"].includes(ext) ? (
+                        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-purple-200 bg-purple-50 text-purple-600">
+                          <ImageIcon size={16} />
+                          <span className="absolute -bottom-1 -right-1 rounded bg-purple-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+                            img
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-blue-200 bg-blue-50 text-blue-600">
+                          <File size={16} />
+                          <span className="absolute -bottom-1 -right-1 rounded bg-blue-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+                            doc
+                          </span>
+                        </span>
+                      )}
+                      <span className="truncate">{fName}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="my-6 flex flex-col items-center justify-center rounded-xl bg-slate-50 p-6 text-center">

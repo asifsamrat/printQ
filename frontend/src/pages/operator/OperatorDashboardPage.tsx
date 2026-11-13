@@ -10,8 +10,6 @@ import {
   Clock,
   BarChart3,
   Settings,
-  RefreshCw,
-  UserCheck,
   CheckCircle2,
   AlertTriangle,
   XCircle,
@@ -21,6 +19,7 @@ import {
   MapPin,
   Phone,
   Save,
+  FileText,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
@@ -28,13 +27,11 @@ import {
   getAssignedStations,
   getStationQueue,
   getStationWaitingList,
-  callNextCustomer,
+  getStationSummary,
   callNextWaitingCustomer,
-  startPrintingJob,
-  completePrintingJob,
-  markCustomerAbsent,
+  type StationSummaryResponse,
 } from "../../api/operatorApi";
-import { updateStation } from "../../api/stationApi";
+import { updateStation, createStation } from "../../api/stationApi";
 import type { OperatorStation, WaitingListEntry } from "../../types/operator";
 import type { PrintJob } from "../../types/printJob";
 import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWebSocket";
@@ -42,7 +39,7 @@ import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWe
 type NavTab = "queue" | "waiting" | "summary" | "settings" | "profile";
 
 export default function OperatorDashboardPage() {
-  const { user, logout, switchRole } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
 
   // Navigation tab state
@@ -52,11 +49,9 @@ export default function OperatorDashboardPage() {
   const [station, setStation] = useState<OperatorStation | null>(null);
   const [queue, setQueue] = useState<PrintJob[]>([]);
   const [waitingList, setWaitingList] = useState<WaitingListEntry[]>([]);
-  const [activeJob, setActiveJob] = useState<PrintJob | null>(null);
 
-  // Completed history jobs for overall summary calculations
-  const [completedJobs, setCompletedJobs] = useState<PrintJob[]>([]);
-  const [rejectedCount] = useState<number>(0);
+  // Real overall summary metrics fetched from database
+  const [summaryData, setSummaryData] = useState<StationSummaryResponse | null>(null);
 
   // Station settings state
   const [stationName, setStationName] = useState("");
@@ -67,22 +62,12 @@ export default function OperatorDashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
-  const [switching, setSwitching] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [error, setError] = useState("");
 
-  // Switch to customer role
-  const handleSwitchToCustomer = async () => {
-    try {
-      setSwitching(true);
-      await switchRole("CUSTOMER");
-      navigate("/customer");
-    } catch (err) {
-      console.error("Failed to switch role:", err);
-      navigate("/customer");
-    } finally {
-      setSwitching(false);
-    }
+  // Switch to customer mode
+  const handleSwitchToCustomer = () => {
+    navigate("/customer");
   };
 
   // Load the station assigned to this account
@@ -91,12 +76,16 @@ export default function OperatorDashboardPage() {
 
     try {
       setError("");
-      const [queueData, waitingData] = await Promise.all([
+      const [queueData, waitingData, summaryResp] = await Promise.all([
         getStationQueue(stationId),
         getStationWaitingList(stationId),
+        getStationSummary(stationId).catch(() => null),
       ]);
       setQueue(queueData);
       setWaitingList(waitingData);
+      if (summaryResp) {
+        setSummaryData(summaryResp);
+      }
     } catch (err) {
       console.error("Failed to load queue data:", err);
       setError("Unable to retrieve queue data for this station.");
@@ -128,19 +117,33 @@ export default function OperatorDashboardPage() {
     loadStations();
   }, [loadStations]);
 
-  // WebSocket Live Updates
+  // WebSocket Live Updates with auto-sync fallback
+  useEffect(() => {
+    if (!station?.id) return;
+
+    // Auto poll sync every 4 seconds as a fallback to guarantee live updates
+    const interval = setInterval(() => {
+      loadStationData(station.id);
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [station?.id, loadStationData]);
+
   const handleWebSocketEvent = useCallback(
     (event: WebSocketEvent) => {
       if (
         event.type === "QUEUE_UPDATED" ||
-        event.type === "WAITING_LIST_UPDATED"
+        event.type === "WAITING_LIST_UPDATED" ||
+        event.type === "JOB_CALLED" ||
+        event.type === "JOB_PRINTING" ||
+        event.type === "JOB_COMPLETED"
       ) {
-        if (station) {
+        if (station?.id) {
           loadStationData(station.id);
         }
       }
     },
-    [station, loadStationData]
+    [station?.id, loadStationData]
   );
 
   usePrintQWebSocket({
@@ -149,83 +152,17 @@ export default function OperatorDashboardPage() {
     enabled: !!station?.id,
   });
 
-  // Station Queue Handlers
-  const handleCallNext = async () => {
-    if (!station) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      const job = await callNextCustomer(station.id);
-      setActiveJob(job);
-      await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to call next customer:", err);
-      setError(err?.response?.data?.error || "Failed to call next customer.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
+  // Waiting Queue Handlers
   const handleCallWaiting = async () => {
     if (!station) return;
     try {
       setActionLoading(true);
       setError("");
-      const { job } = await callNextWaitingCustomer(station.id);
-      setActiveJob(job);
+      await callNextWaitingCustomer(station.id);
       await loadStationData(station.id);
     } catch (err: any) {
       console.error("Failed to call waiting customer:", err);
       setError(err?.response?.data?.error || "Failed to call next waiting customer.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleStartPrinting = async () => {
-    if (!activeJob) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      const job = await startPrintingJob(activeJob.id);
-      setActiveJob(job);
-      if (station) await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to start printing:", err);
-      setError(err?.response?.data?.error || "Failed to start printing.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleComplete = async () => {
-    if (!activeJob) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      await completePrintingJob(activeJob.id);
-      setCompletedJobs((prev) => [activeJob, ...prev]);
-      setActiveJob(null);
-      if (station) await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to complete job:", err);
-      setError(err?.response?.data?.error || "Failed to complete printing job.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleMarkAbsent = async () => {
-    if (!activeJob) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      await markCustomerAbsent(activeJob.id);
-      setActiveJob(null);
-      if (station) await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to mark absent:", err);
-      setError(err?.response?.data?.error || "Failed to mark customer absent.");
     } finally {
       setActionLoading(false);
     }
@@ -247,49 +184,51 @@ export default function OperatorDashboardPage() {
     }
   };
 
-  // Save station settings
+  // Save or Create station settings
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!station) return;
     try {
       setActionLoading(true);
       setSettingsSuccess("");
       setError("");
-      const updated = await updateStation(station.id, {
-        name: stationName,
-        address: stationAddress,
-        phone: stationPhone,
-        is_open: stationIsOpen,
-      });
-      setStation(updated);
-      setSettingsSuccess("Station settings updated successfully!");
+
+      if (!station) {
+        // Create new station for this user
+        const created = await createStation({
+          name: stationName,
+          address: stationAddress,
+          phone: stationPhone,
+        });
+        setStation(created);
+        setStationIsOpen(created.is_open);
+        setSettingsSuccess("Station created successfully! You can now manage your queue.");
+        await loadStations();
+      } else {
+        // Update existing station
+        const updated = await updateStation(station.id, {
+          name: stationName,
+          address: stationAddress,
+          phone: stationPhone,
+          is_open: stationIsOpen,
+        });
+        setStation(updated);
+        setSettingsSuccess("Station settings updated successfully!");
+      }
       setTimeout(() => setSettingsSuccess(""), 3000);
     } catch (err: any) {
       console.error("Failed to save station settings:", err);
-      setError("Failed to update station settings.");
+      setError(err?.response?.data?.error || "Failed to update station settings.");
     } finally {
       setActionLoading(false);
     }
   };
 
-  // Metrics for Summary Tab
-  const totalCompleted = completedJobs.length;
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const oneWeekAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
-  const oneMonthAgo = now.getTime() - 30 * 24 * 60 * 60 * 1000;
-
-  const todayCount = completedJobs.filter(
-    (j) => j.completed_at && new Date(j.completed_at).getTime() >= todayStart
-  ).length;
-
-  const weekCount = completedJobs.filter(
-    (j) => j.completed_at && new Date(j.completed_at).getTime() >= oneWeekAgo
-  ).length;
-
-  const monthCount = completedJobs.filter(
-    (j) => j.completed_at && new Date(j.completed_at).getTime() >= oneMonthAgo
-  ).length;
+  // Metrics for Summary Tab (from real database query)
+  const totalCompleted = summaryData?.total_printed ?? 0;
+  const rejectedCount = summaryData?.total_rejected ?? 0;
+  const todayCount = summaryData?.today_printed ?? 0;
+  const weekCount = summaryData?.week_printed ?? 0;
+  const monthCount = summaryData?.month_printed ?? 0;
 
   const userInitial = user?.name ? user.name.charAt(0).toUpperCase() : "S";
 
@@ -323,11 +262,10 @@ export default function OperatorDashboardPage() {
                 type="button"
                 onClick={handleToggleOpenStatus}
                 disabled={actionLoading}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 sm:px-3 sm:py-1.5 text-xs font-bold transition shadow-sm ${
-                  stationIsOpen
-                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
-                    : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
-                }`}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 sm:px-3 sm:py-1.5 text-xs font-bold transition shadow-sm ${stationIsOpen
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                  : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+                  }`}
                 title="Toggle Station Online / Offline"
               >
                 <Power size={13} />
@@ -368,12 +306,11 @@ export default function OperatorDashboardPage() {
 
                     <button
                       type="button"
-                      disabled={switching}
                       onClick={handleSwitchToCustomer}
-                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
                     >
                       <ArrowRightLeft size={14} className="text-primary-600" />
-                      <span>{switching ? "Switching..." : "Switch to Customer"}</span>
+                      <span>Switch to Customer</span>
                     </button>
 
                     <div className="my-1 border-t border-slate-100" />
@@ -406,11 +343,10 @@ export default function OperatorDashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTab("queue")}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${
-                activeTab === "queue"
-                  ? "bg-primary-50 text-primary-700 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "queue"
+                ? "bg-primary-50 text-primary-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
             >
               <div className="flex items-center gap-2.5">
                 <ListOrdered size={16} />
@@ -424,11 +360,10 @@ export default function OperatorDashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTab("waiting")}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${
-                activeTab === "waiting"
-                  ? "bg-primary-50 text-primary-700 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "waiting"
+                ? "bg-primary-50 text-primary-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
             >
               <div className="flex items-center gap-2.5">
                 <Clock size={16} />
@@ -442,11 +377,10 @@ export default function OperatorDashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTab("summary")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${
-                activeTab === "summary"
-                  ? "bg-primary-50 text-primary-700 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "summary"
+                ? "bg-primary-50 text-primary-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
             >
               <BarChart3 size={16} />
               <span>Overall Summary</span>
@@ -457,11 +391,10 @@ export default function OperatorDashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTab("settings")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${
-                activeTab === "settings"
-                  ? "bg-primary-50 text-primary-700 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "settings"
+                ? "bg-primary-50 text-primary-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
             >
               <Settings size={16} />
               <span>Settings</span>
@@ -470,11 +403,10 @@ export default function OperatorDashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTab("profile")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${
-                activeTab === "profile"
-                  ? "bg-primary-50 text-primary-700 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "profile"
+                ? "bg-primary-50 text-primary-700 shadow-sm"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
             >
               <User size={16} />
               <span>Profile</span>
@@ -487,20 +419,18 @@ export default function OperatorDashboardPage() {
           <button
             type="button"
             onClick={() => setActiveTab("queue")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${
-              activeTab === "queue"
-                ? "bg-primary-600 text-white shadow-primary-200"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-            }`}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "queue"
+              ? "bg-primary-600 text-white shadow-primary-200"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
           >
             <ListOrdered size={15} />
-            <span>Queue</span>
+            <span>Queue Documents</span>
             <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
-                activeTab === "queue"
-                  ? "bg-white/20 text-white"
-                  : "bg-primary-100 text-primary-800"
-              }`}
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${activeTab === "queue"
+                ? "bg-white/20 text-white"
+                : "bg-primary-100 text-primary-800"
+                }`}
             >
               {queue.length}
             </span>
@@ -509,20 +439,18 @@ export default function OperatorDashboardPage() {
           <button
             type="button"
             onClick={() => setActiveTab("waiting")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${
-              activeTab === "waiting"
-                ? "bg-primary-600 text-white shadow-primary-200"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-            }`}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "waiting"
+              ? "bg-primary-600 text-white shadow-primary-200"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
           >
             <Clock size={15} />
             <span>Waiting</span>
             <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
-                activeTab === "waiting"
-                  ? "bg-white/20 text-white"
-                  : "bg-amber-100 text-amber-800"
-              }`}
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${activeTab === "waiting"
+                ? "bg-white/20 text-white"
+                : "bg-amber-100 text-amber-800"
+                }`}
             >
               {waitingList.length}
             </span>
@@ -531,11 +459,10 @@ export default function OperatorDashboardPage() {
           <button
             type="button"
             onClick={() => setActiveTab("summary")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${
-              activeTab === "summary"
-                ? "bg-primary-600 text-white shadow-primary-200"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-            }`}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "summary"
+              ? "bg-primary-600 text-white shadow-primary-200"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
           >
             <BarChart3 size={15} />
             <span>Summary</span>
@@ -544,11 +471,10 @@ export default function OperatorDashboardPage() {
           <button
             type="button"
             onClick={() => setActiveTab("settings")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${
-              activeTab === "settings"
-                ? "bg-primary-600 text-white shadow-primary-200"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-            }`}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "settings"
+              ? "bg-primary-600 text-white shadow-primary-200"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
           >
             <Settings size={15} />
             <span>Settings</span>
@@ -557,11 +483,10 @@ export default function OperatorDashboardPage() {
           <button
             type="button"
             onClick={() => setActiveTab("profile")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${
-              activeTab === "profile"
-                ? "bg-primary-600 text-white shadow-primary-200"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-            }`}
+            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "profile"
+              ? "bg-primary-600 text-white shadow-primary-200"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
           >
             <User size={15} />
             <span>Profile</span>
@@ -583,128 +508,78 @@ export default function OperatorDashboardPage() {
             </div>
           )}
 
-          {/* TAB 1: CURRENT QUEUE */}
+          {/* TAB 1: CURRENT QUEUE DOCUMENTS */}
           {!loading && activeTab === "queue" && (
             <div className="space-y-5">
-              {/* Active Call / Printing Operations */}
               <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3 sm:pb-4">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Current Queue Actions</h2>
-                    <p className="text-xs text-slate-500">Call and process customer print documents</p>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Current Queue Documents</h2>
+                    <p className="text-xs text-slate-500">Live list of customer documents waiting to print</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => station && loadStationData(station.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
-                  >
-                    <RefreshCw size={13} />
-                    <span>Refresh</span>
-                  </button>
                 </div>
 
-                {activeJob ? (
-                  <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:p-5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
-                        <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-blue-600">
-                          Active Document in Process
-                        </span>
-                        <h3 className="text-xl sm:text-2xl font-black text-slate-900 mt-0.5">
-                          Serial #{activeJob.serial_number ?? "—"}
-                        </h3>
-                        <p className="text-xs font-medium text-slate-600 mt-1">
-                          {activeJob.copies} copies · {activeJob.paper_size} · {activeJob.color_mode} ·{" "}
-                          {activeJob.double_sided ? "Double-sided" : "Single-sided"}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-0.5">Status: {activeJob.status}</p>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-                        {activeJob.status === "CALLED" && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={handleStartPrinting}
-                              disabled={actionLoading}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition"
-                            >
-                              <Printer size={15} />
-                              <span>Start Printing</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleMarkAbsent}
-                              disabled={actionLoading}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
-                            >
-                              <Clock size={14} />
-                              <span>Absent & Wait</span>
-                            </button>
-                          </>
-                        )}
-
-                        {activeJob.status === "PRINTING" && (
-                          <button
-                            type="button"
-                            onClick={handleComplete}
-                            disabled={actionLoading}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 transition"
-                          >
-                            <UserCheck size={15} />
-                            <span>Finish & Complete Job</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/50 p-4 sm:p-6 text-center sm:text-left">
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-800">No active job currently</h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {queue.length} customer document{queue.length === 1 ? "" : "s"} waiting in normal queue.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleCallNext}
-                      disabled={actionLoading || queue.length === 0}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50 transition"
-                    >
-                      <UserCheck size={16} />
-                      <span>Call Next Customer ({queue.length})</span>
-                    </button>
-                  </div>
-                )}
-              </section>
-
-              {/* Normal Queue Table / Cards */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h3 className="text-sm font-bold text-slate-900">Normal FIFO Queue ({queue.length})</h3>
-                  <span className="text-xs text-slate-400">Order by arrival</span>
-                </div>
-
-                <div className="mt-3 divide-y divide-slate-100">
+                <div className="mt-4 space-y-3">
                   {queue.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-400">No customers in normal queue.</div>
+                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
+                      <FileText size={32} className="mx-auto text-slate-300 mb-2" />
+                      <p className="font-semibold text-slate-700">No documents in current queue</p>
+                      <p className="text-slate-400 mt-0.5">When customers submit print jobs, they will appear here</p>
+                    </div>
                   ) : (
-                    queue.map((job) => (
-                      <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 py-3">
-                        <div>
-                          <p className="text-sm font-bold text-slate-900">Serial #{job.serial_number}</p>
-                          <p className="text-xs text-slate-500">
-                            {job.copies} copies · {job.paper_size} · {job.color_mode} ·{" "}
-                            {job.double_sided ? "Duplex" : "Single"}
-                          </p>
+                    queue.map((job, idx) => {
+                      const fileNamesList =
+                        job.file_names && job.file_names.length > 0
+                          ? job.file_names
+                          : job.file_name
+                          ? [job.file_name]
+                          : [`Job #${job.serial_number ?? idx + 1}`];
+                      return (
+                        <div
+                          key={job.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-primary-300 hover:shadow-sm"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-xs font-bold text-primary-700">
+                              {idx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="space-y-1">
+                                {fileNamesList.map((fName, fIdx) => (
+                                  <p key={fIdx} className="truncate text-sm font-bold text-slate-900" title={fName}>
+                                    {fName}
+                                  </p>
+                                ))}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
+                                <span>{job.copies} {job.copies === 1 ? "copy" : "copies"}</span>
+                                <span>•</span>
+                                <span>{job.paper_size}</span>
+                                <span>•</span>
+                                <span>{job.color_mode}</span>
+                                <span>•</span>
+                                <span>{job.double_sided ? "Double-sided" : "Single-sided"}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                            <div className="text-left sm:text-right">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Serial
+                              </div>
+                              <div className="text-lg font-black text-primary-600">
+                                #{job.serial_number ?? "—"}
+                              </div>
+                            </div>
+
+                            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200">
+                              {job.status}
+                            </span>
+                          </div>
                         </div>
-                        <span className="self-start sm:self-auto rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-600 mt-1 sm:mt-0">
-                          {job.status}
-                        </span>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </section>

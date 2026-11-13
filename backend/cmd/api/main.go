@@ -45,7 +45,7 @@ func main() {
 	fileStorageService := service.NewFileStorageService(storagePath)
 
 	// Services
-	authService := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.GoogleClientID)
+	authService := service.NewAuthService(userRepo, stationRepo, cfg.JWTSecret, cfg.GoogleClientID)
 	stationService := service.NewStationService(stationRepo)
 	stationOperatorService := service.NewStationOperatorService(stationRepo, userRepo, stationOperatorRepo)
 	printJobService := service.NewPrintJobService(queueRepo, stationRepo, fileStorageService, hub)

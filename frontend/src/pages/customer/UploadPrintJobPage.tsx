@@ -112,9 +112,8 @@ export default function UploadPrintJobPage() {
         }
       }
 
-      navigate(`/customer/jobs/${job.id}`, {
+      navigate("/customer/jobs", {
         replace: true,
-        state: { job },
       });
     } catch (err: any) {
       console.error("Print job submission failed:", err);

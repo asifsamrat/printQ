@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
-	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
 	"github.com/asifsamrat/printQ/backend/internal/service"
 	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
@@ -59,25 +58,16 @@ func (h *WebSocketHandler) HandleConnection(c *gin.Context) {
 	stationID := c.Query("station_id")
 
 	if stationID != "" {
-		if role != string(model.RoleOperator) && role != string(model.RoleAdmin) {
+		assigned, err := h.operatorRepo.IsOperatorAssigned(
+			c.Request.Context(),
+			stationID,
+			userID,
+		)
+		if err != nil || !assigned {
 			c.JSON(http.StatusForbidden, gin.H{
-				"error": "only operators can listen to station events",
+				"error": "user not authorized for this station",
 			})
 			return
-		}
-
-		if role == string(model.RoleOperator) {
-			assigned, err := h.operatorRepo.IsOperatorAssigned(
-				c.Request.Context(),
-				stationID,
-				userID,
-			)
-			if err != nil || !assigned {
-				c.JSON(http.StatusForbidden, gin.H{
-					"error": "operator not assigned to this station",
-				})
-				return
-			}
 		}
 	}
 

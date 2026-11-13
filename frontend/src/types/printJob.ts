@@ -18,7 +18,8 @@ export interface CreatePrintJobRequest {
   paper_size: PaperSize;
   double_sided: boolean;
   total_pages?: number;
-  file: File;
+  file?: File;
+  files?: File[];
 }
 
 export interface PrintJob {
@@ -27,6 +28,8 @@ export interface PrintJob {
   station_id: string;
   serial_number: number | null;
   status: PrintJobStatus;
+  file_name?: string;
+  file_names?: string[];
   copies: number;
   color_mode: ColorMode;
   paper_size: PaperSize;

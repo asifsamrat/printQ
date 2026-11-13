@@ -50,3 +50,19 @@ export async function markCustomerAbsent(jobId: string): Promise<WaitingListEntr
   return response.data.waiting_list;
 }
 
+export interface StationSummaryResponse {
+  total_printed: number;
+  total_rejected: number;
+  today_printed: number;
+  week_printed: number;
+  month_printed: number;
+  queue_count: number;
+  waiting_count: number;
+}
+
+export async function getStationSummary(stationId: string): Promise<StationSummaryResponse> {
+  const response = await api.get<StationSummaryResponse>(`/stations/${stationId}/summary`);
+  return response.data;
+}
+
+

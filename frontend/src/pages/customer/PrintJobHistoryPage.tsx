@@ -1,14 +1,30 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { ArrowLeft, Printer, RefreshCw } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import {
+  ArrowLeft,
+  Printer,
+  MoreVertical,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  FileText,
+  File,
+  Image as ImageIcon,
+  User,
+  ExternalLink,
+  RotateCw,
+} from "lucide-react";
 
-import { getMyPrintJobs } from "../../api/printJobApi";
+import { getMyPrintJobs, deletePrintJob } from "../../api/printJobApi";
 import type { PrintJobTracking } from "../../types/printJobTracking";
 
 export default function PrintJobHistoryPage() {
+  const navigate = useNavigate();
   const [jobs, setJobs] = useState<PrintJobTracking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [openMenuJobId, setOpenMenuJobId] = useState<string | null>(null);
+  const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
 
   const loadJobs = async () => {
     try {
@@ -24,14 +40,277 @@ export default function PrintJobHistoryPage() {
     }
   };
 
+  const handleDeleteJob = async (jobId: string) => {
+    try {
+      setDeletingJobId(jobId);
+      await deletePrintJob(jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setOpenMenuJobId(null);
+    } catch (err) {
+      console.error("Failed to delete print job:", err);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setOpenMenuJobId(null);
+    } finally {
+      setDeletingJobId(null);
+    }
+  };
+
   useEffect(() => {
     loadJobs();
   }, []);
 
+  const activeJobs = jobs.filter((j) => j.status !== "COMPLETED");
+  const completedJobs = jobs.filter((j) => j.status === "COMPLETED");
+
+  const getFileIcon = (fileName?: string) => {
+    if (!fileName) {
+      return (
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-500">
+          <File size={16} />
+        </span>
+      );
+    }
+    const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
+    if (ext === ".pdf") {
+      return (
+        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-red-200 bg-red-50 text-red-600 shadow-xs">
+          <FileText size={16} />
+          <span className="absolute -bottom-1 -right-1 rounded bg-red-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+            pdf
+          </span>
+        </span>
+      );
+    }
+    if (ext === ".doc" || ext === ".docx") {
+      return (
+        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-blue-200 bg-blue-50 text-blue-600 shadow-xs">
+          <FileText size={16} />
+          <span className="absolute -bottom-1 -right-1 rounded bg-blue-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+            doc
+          </span>
+        </span>
+      );
+    }
+    if (ext === ".jpg" || ext === ".jpeg" || ext === ".png") {
+      return (
+        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-600 shadow-xs">
+          <ImageIcon size={15} />
+          <span className="absolute -bottom-1 -right-1 rounded bg-emerald-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
+            img
+          </span>
+        </span>
+      );
+    }
+    return (
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-500">
+        <File size={16} />
+      </span>
+    );
+  };
+
+  const renderJobCard = (job: PrintJobTracking, idx: number, isCompletedList: boolean = false) => {
+    const isQueueActive =
+      job.status === "QUEUED" ||
+      job.status === "CALLED" ||
+      job.status === "PRINTING" ||
+      job.status === "OWNER_ABSENT";
+
+    const fileNamesList =
+      job.file_names && job.file_names.length > 0
+        ? job.file_names
+        : job.file_name
+          ? [job.file_name]
+          : [`Document #${idx + 1}`];
+
+    const docSerial =
+      job.waiting_number !== null && job.waiting_number !== undefined
+        ? `W${job.waiting_number}`
+        : job.serial_number !== null && job.serial_number !== undefined
+          ? `${job.serial_number}`
+          : "—";
+
+    const stationTotalSerial =
+      job.total_station_serial !== null && job.total_station_serial !== undefined && job.total_station_serial > 0
+        ? `${job.total_station_serial}`
+        : job.serial_number !== null && job.serial_number !== undefined
+          ? `${job.serial_number}`
+          : "—";
+
+    return (
+      <div
+        key={job.id}
+        className={`relative rounded-xl border p-4 sm:p-5 transition ${isQueueActive
+            ? "border-blue-200 bg-blue-50/40 shadow-sm"
+            : isCompletedList
+              ? "border-slate-200 bg-white"
+              : "border-slate-200 bg-white"
+          }`}
+      >
+        {/* Three dot actions menu positioned at top right */}
+        <div className="absolute right-3.5 top-3.5 z-20">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenMenuJobId(openMenuJobId === job.id ? null : job.id);
+            }}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+            title="Actions"
+          >
+            <MoreVertical size={16} />
+          </button>
+
+          {openMenuJobId === job.id && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMenuJobId(null);
+                }}
+              />
+              <div className="absolute right-0 top-full z-40 mt-1 w-36 rounded-xl border border-slate-200 bg-white p-1 shadow-lg divide-y divide-slate-100">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenMenuJobId(null);
+                    // Navigate to customer dashboard with the station pre-selected
+                    navigate(`/customer?station=${job.station_id}`);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+                >
+                  <RotateCw size={13} className="text-primary-600" />
+                  <span>Resend</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={deletingJobId === job.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteJob(job.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 transition disabled:opacity-50"
+                >
+                  <Trash2 size={13} />
+                  <span>{deletingJobId === job.id ? "Deleting..." : "Delete"}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pr-7 sm:pr-8">
+          <div className="min-w-0 flex-1">
+            {/* First: Station Name with Profile/User Icon (srl number removed) */}
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-primary-700">
+                <User size={15} />
+              </span>
+              <p className="truncate text-base font-bold text-primary-700">
+                {job.station_name}
+              </p>
+            </div>
+
+            {/* Second: File(s) with format icon - one file per row in a vertical list */}
+            <div className="mt-2.5 flex flex-col items-start gap-1.5 pl-9">
+              {fileNamesList.map((fName, fIdx) => {
+                const matchedFile = job.files?.find((f) => f.original_filename === fName) || job.files?.[fIdx];
+                const fileUrl = matchedFile?.id
+                  ? `${import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1"}/print-jobs/files/${matchedFile.id}`
+                  : undefined;
+
+                return (
+                  <a
+                    key={fIdx}
+                    href={fileUrl || "#"}
+                    target={fileUrl ? "_blank" : undefined}
+                    rel={fileUrl ? "noopener noreferrer" : undefined}
+                    onClick={(e) => {
+                      if (!fileUrl) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className={`flex items-center gap-2 rounded-lg px-2 py-1 -ml-2 max-w-full transition ${
+                      fileUrl
+                        ? "cursor-pointer hover:bg-primary-50/80 active:bg-primary-100"
+                        : ""
+                    }`}
+                    title={fileUrl ? "Click to open full preview in new tab" : fName}
+                  >
+                    {getFileIcon(fName)}
+                    <span
+                      className={`truncate text-sm font-semibold transition-colors ${
+                        fileUrl
+                          ? "text-slate-900 hover:text-primary-700 hover:underline"
+                          : "text-slate-900"
+                      }`}
+                    >
+                      {fName}
+                    </span>
+                    {fileUrl && (
+                      <ExternalLink
+                        size={12}
+                        className="text-slate-400 opacity-60 hover:opacity-100 shrink-0"
+                      />
+                    )}
+                  </a>
+                );
+              })}
+            </div>
+
+            {/* Print details */}
+            <div className="mt-2 flex flex-wrap items-center gap-2 pl-9 text-xs font-medium text-slate-600">
+              <span>{job.copies} {job.copies === 1 ? "copy" : "copies"}</span>
+              <span>•</span>
+              <span>{job.color_mode}</span>
+              <span>•</span>
+              <span>{job.paper_size}</span>
+              <span>•</span>
+              <span>{new Date(job.created_at).toLocaleDateString()}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between sm:justify-end gap-4 sm:gap-7 shrink-0 self-center pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+            {/* Field 1: Current Serial (Top: Number, Bottom: Definition) - perfectly centered */}
+            <div className="flex flex-col items-center justify-center text-center min-w-[100px]">
+              <span
+                className={`text-3xl sm:text-4xl font-black tracking-tight text-center ${
+                  job.waiting_number
+                    ? "text-amber-600"
+                    : isCompletedList
+                    ? "text-emerald-600"
+                    : "text-primary-600"
+                }`}
+                title="Document Serial Number"
+              >
+                {docSerial}
+              </span>
+              <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                Current Serial
+              </div>
+            </div>
+
+            {/* Field 2: Serial (Top: Number, Bottom: Definition) - perfectly centered */}
+            <div className="border-l border-slate-200 pl-4 sm:pl-7 flex flex-col items-center justify-center text-center min-w-[70px]">
+              <div className="text-3xl sm:text-4xl font-black tracking-tight text-slate-800 text-center">
+                {stationTotalSerial}
+              </div>
+              <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                Serial
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8">
       <div className="mx-auto max-w-3xl space-y-6">
-        <div className="flex items-center justify-between">
+        <div>
           <Link
             to="/customer"
             className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-blue-700"
@@ -39,13 +318,6 @@ export default function PrintJobHistoryPage() {
             <ArrowLeft size={18} />
             Back to dashboard
           </Link>
-
-          <button
-            onClick={loadJobs}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-          >
-            <RefreshCw size={14} /> Refresh
-          </button>
         </div>
 
         <div>
@@ -73,35 +345,41 @@ export default function PrintJobHistoryPage() {
             </Link>
           </div>
         ) : (
-          <div className="space-y-3">
-            {jobs.map((job) => (
-              <Link
-                key={job.id}
-                to={`/customer/jobs/${job.id}`}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-blue-400 hover:shadow"
-              >
-                <div>
-                  <div className="flex items-center gap-3">
-                    <span className="font-bold text-slate-900">
-                      Serial #{job.serial_number ?? "—"}
-                    </span>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-                      {job.status}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm text-slate-600">{job.station_name}</p>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    {job.copies} {job.copies === 1 ? "copy" : "copies"} · {job.paper_size} · {job.color_mode}
-                  </p>
+          <div className="space-y-8">
+            {/* Active / In-Progress Queue Jobs */}
+            {activeJobs.length > 0 && (
+              <div className="space-y-3.5">
+                <div className="flex items-center gap-2">
+                  <Clock className="text-primary-600" size={18} />
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                    In Queue ({activeJobs.length})
+                  </h2>
                 </div>
+                <div className="space-y-3.5">
+                  {activeJobs.map((job, idx) => renderJobCard(job, idx, false))}
+                </div>
+              </div>
+            )}
 
-                <div className="text-right">
-                  <span className="text-xs text-slate-400">
-                    {new Date(job.created_at).toLocaleDateString()}
-                  </span>
+            {/* Recent Completed Jobs Section */}
+            <div className="space-y-3.5 pt-2">
+              <div className="flex items-center gap-2 border-t border-slate-200/80 pt-6">
+                <CheckCircle2 className="text-emerald-600" size={18} />
+                <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                  Recent Completed Jobs ({completedJobs.length})
+                </h2>
+              </div>
+
+              {completedJobs.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 p-6 text-center text-xs text-slate-500">
+                  No completed jobs yet. Finished prints will appear here.
                 </div>
-              </Link>
-            ))}
+              ) : (
+                <div className="space-y-3.5">
+                  {completedJobs.map((job, idx) => renderJobCard(job, idx, true))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

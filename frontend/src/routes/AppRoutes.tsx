@@ -10,8 +10,8 @@ import OperatorDashboardPage from "../pages/operator/OperatorDashboardPage";
 import AdminDashboard from "../pages/admin/AdminDashboard";
 import StationDetailsPage from "../pages/customer/StationDetailsPage";
 import UploadPrintJobPage from "../pages/customer/UploadPrintJobPage";
-import PrintJobDetailsPage from "../pages/customer/PrintJobDetailsPage";
 import PrintJobHistoryPage from "../pages/customer/PrintJobHistoryPage";
+import SavedStationsPage from "../pages/customer/SavedStationsPage";
 
 import type { UserRole } from "../types/auth";
 
@@ -20,7 +20,7 @@ function ProtectedRoute({
   allowedRoles,
 }: {
   children: React.ReactNode;
-  allowedRoles: UserRole[];
+  allowedRoles?: UserRole[];
 }) {
   const { user, loading } = useAuth();
 
@@ -32,7 +32,7 @@ function ProtectedRoute({
     return <Navigate to="/login" replace />;
   }
 
-  if (!allowedRoles.includes(user.role)) {
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
     return <Navigate to="/" replace />;
   }
 
@@ -81,6 +81,15 @@ export default function AppRoutes() {
       />
 
       <Route
+        path="/customer/saved-stations"
+        element={
+          <ProtectedRoute allowedRoles={["CUSTOMER", "OPERATOR", "ADMIN"]}>
+            <SavedStationsPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
         path="/customer/stations/:stationId"
         element={<StationDetailsPage />}
       />
@@ -92,13 +101,13 @@ export default function AppRoutes() {
 
       <Route
         path="/customer/jobs/:jobId"
-        element={<PrintJobDetailsPage />}
+        element={<Navigate to="/customer/jobs" replace />}
       />
 
       <Route
         path="/operator"
         element={
-          <ProtectedRoute allowedRoles={["OPERATOR", "ADMIN"]}>
+          <ProtectedRoute>
             <OperatorDashboardPage />
           </ProtectedRoute>
         }

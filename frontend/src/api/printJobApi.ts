@@ -20,7 +20,16 @@ export async function createPrintJob(
     formData.append("total_pages", String(data.total_pages));
   }
 
-  formData.append("file", data.file);
+  if (data.files && data.files.length > 0) {
+    // Append primary 'file' field so existing/legacy backend handlers always receive it
+    formData.append("file", data.files[0]);
+    data.files.forEach((f) => {
+      formData.append("files", f);
+    });
+  } else if (data.file) {
+    formData.append("file", data.file);
+    formData.append("files", data.file);
+  }
 
   const response = await api.post<{ job: PrintJob } | PrintJob>(
     "/print-jobs",

@@ -16,17 +16,20 @@ import (
 
 type AuthService struct {
 	userRepo       *repository.UserRepository
+	stationRepo    *repository.StationRepository
 	jwtSecret      string
 	googleClientID string
 }
 
 func NewAuthService(
 	userRepo *repository.UserRepository,
+	stationRepo *repository.StationRepository,
 	jwtSecret string,
 	googleClientID string,
 ) *AuthService {
 	return &AuthService{
 		userRepo:       userRepo,
+		stationRepo:    stationRepo,
 		jwtSecret:      jwtSecret,
 		googleClientID: googleClientID,
 	}
@@ -71,6 +74,20 @@ func (s *AuthService) Register(
 	if err := s.userRepo.Create(ctx, user); err != nil {
 		return nil, err
 	}
+
+	// Automatically create a Print Station for this user
+	address := "Main Station"
+	if user.Email != nil && *user.Email != "" {
+		address = *user.Email
+	}
+	station := &model.PrintStation{
+		Name:      user.Name,
+		Address:   address,
+		Phone:     user.Phone,
+		IsOpen:    true,
+		CreatedBy: user.ID,
+	}
+	_ = s.stationRepo.Create(ctx, station)
 
 	token, err := s.generateToken(user)
 	if err != nil {
@@ -197,6 +214,17 @@ func (s *AuthService) GoogleLogin(
 				return nil, fmt.Errorf("create google user: %w", err)
 			}
 
+			// Automatically create a Print Station for Google OAuth user
+			gAddress := claims.Email
+			gStation := &model.PrintStation{
+				Name:      newUser.Name,
+				Address:   gAddress,
+				Phone:     newUser.Phone,
+				IsOpen:    true,
+				CreatedBy: newUser.ID,
+			}
+			_ = s.stationRepo.Create(ctx, gStation)
+
 			user = newUser
 		} else {
 			return nil, err
@@ -261,6 +289,45 @@ func (s *AuthService) UpdateUserRole(
 	}
 
 	return s.userRepo.UpdateRole(ctx, userID, role)
+}
+
+func (s *AuthService) UpdateProfile(
+	ctx context.Context,
+	userID string,
+	name string,
+	role model.UserRole,
+) (*model.AuthResponse, error) {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return nil, errors.New("name cannot be empty")
+	}
+
+	if role != model.RoleCustomer && role != model.RoleOperator {
+		role = model.RoleCustomer
+	}
+
+	user, err := s.userRepo.FindByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.userRepo.UpdateProfile(ctx, userID, trimmedName, role); err != nil {
+		return nil, err
+	}
+
+	user.Name = trimmedName
+	user.Role = role
+
+	token, err := s.generateToken(user)
+	if err != nil {
+		return nil, err
+	}
+
+	user.PasswordHash = ""
+	return &model.AuthResponse{
+		User:        *user,
+		AccessToken: token,
+	}, nil
 }
 
 func (s *AuthService) SwitchRole(

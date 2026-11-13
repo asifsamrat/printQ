@@ -27,6 +27,39 @@ type SwitchModeRequest struct {
 	Role model.UserRole `json:"role" binding:"required"`
 }
 
+type UpdateProfileRequest struct {
+	Name string         `json:"name" binding:"required"`
+	Role model.UserRole `json:"role" binding:"required"`
+}
+
+func (h *UserHandler) UpdateProfile(c *gin.Context) {
+	userIDValue, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	userID, ok := userIDValue.(string)
+	if !ok || userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+		return
+	}
+
+	var req UpdateProfileRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name and role are required"})
+		return
+	}
+
+	authResp, err := h.authService.UpdateProfile(c.Request.Context(), userID, req.Name, req.Role)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, authResp)
+}
+
 func (h *UserHandler) SwitchMode(c *gin.Context) {
 	userIDValue, exists := c.Get("user_id")
 	if !exists {

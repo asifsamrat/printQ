@@ -72,6 +72,32 @@ func (s *StationOperatorService) GetAssignedStations(
 	ctx context.Context,
 	userID string,
 ) ([]model.PrintStation, error) {
-	return s.operatorRepo.ListAssignedStations(ctx, userID)
+	stations, err := s.operatorRepo.ListAssignedStations(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	// If no station exists yet for this user, auto-create one using their user profile
+	if len(stations) == 0 {
+		user, err := s.userRepo.FindByID(ctx, userID)
+		if err == nil && user != nil {
+			addr := "Main Station"
+			if user.Email != nil && *user.Email != "" {
+				addr = *user.Email
+			}
+			newStation := &model.PrintStation{
+				Name:      user.Name,
+				Address:   addr,
+				Phone:     user.Phone,
+				IsOpen:    true,
+				CreatedBy: user.ID,
+			}
+			if err := s.stationRepo.Create(ctx, newStation); err == nil {
+				return []model.PrintStation{*newStation}, nil
+			}
+		}
+	}
+
+	return stations, nil
 }
 

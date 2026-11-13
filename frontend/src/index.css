@@ -2,6 +2,11 @@
 @tailwind components;
 @tailwind utilities;
 
+html {
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -20,4 +25,5 @@ body {
   font-weight: 400;
   line-height: 1.5;
   letter-spacing: -0.011em;
+  overscroll-behavior-y: none;
 }

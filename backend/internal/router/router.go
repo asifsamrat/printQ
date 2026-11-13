@@ -61,6 +61,7 @@ func SetupRouter(
 		api.POST("/print-jobs", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Create)
 		api.GET("/print-jobs/:id/tracking", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.GetTracking)
 		api.DELETE("/print-jobs/:id", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Delete)
+		api.GET("/print-jobs/files/:fileId", printJobHandler.DownloadFile)
 
 		// WebSocket connection authenticated via ticket
 		api.GET("/ws", wsHandler.HandleConnection)
@@ -71,30 +72,31 @@ func SetupRouter(
 		{
 			// Users
 			protected.GET("/users/me", userHandler.Me)
+			protected.PATCH("/users/profile", userHandler.UpdateProfile)
 			protected.POST("/users/switch-mode", userHandler.SwitchMode)
 			protected.PATCH("/users/:id/role", middleware.RequireRole("ADMIN"), userHandler.UpdateRole)
 
-			// Stations (Admin & Operator management)
-			protected.POST("/stations", middleware.RequireRole("ADMIN"), stationHandler.Create)
-			protected.PATCH("/stations/:id", middleware.RequireRole("ADMIN", "OPERATOR"), stationHandler.Update)
+			// Stations (Management by any authenticated user for their own station)
+			protected.POST("/stations", stationHandler.Create)
+			protected.PATCH("/stations/:id", stationHandler.Update)
 
 			// Station Operators (Admin management)
 			protected.POST("/stations/:id/operators", middleware.RequireRole("ADMIN"), stationOperatorHandler.AddOperator)
 			protected.GET("/stations/:id/operators", middleware.RequireRole("ADMIN"), stationOperatorHandler.ListOperators)
 			protected.DELETE("/stations/:id/operators/:userId", middleware.RequireRole("ADMIN"), stationOperatorHandler.RemoveOperator)
 
-			// Operator Stations (Operator discovery)
-			protected.GET("/operator/stations", middleware.RequireRole("OPERATOR", "ADMIN"), stationOperatorHandler.GetAssignedStations)
+			// Operator Stations (Station discovery for logged in user)
+			protected.GET("/operator/stations", stationOperatorHandler.GetAssignedStations)
 
 			// Print Jobs (Customer my jobs & claim guest jobs)
 			protected.GET("/print-jobs/me", printJobHandler.GetMyJobs)
 			protected.POST("/print-jobs/claim", printJobHandler.Claim)
 
-			// Queue Management (Operator & Admin)
+			// Queue Management (Any authenticated user managing their station queue)
 			operatorQueue := protected.Group("")
-			operatorQueue.Use(middleware.RequireRole("OPERATOR", "ADMIN"))
 			{
 				operatorQueue.GET("/stations/:id/queue", printJobHandler.GetQueue)
+				operatorQueue.GET("/stations/:id/summary", printJobHandler.GetSummary)
 				operatorQueue.POST("/stations/:id/queue/next", printJobHandler.CallNext)
 				operatorQueue.POST("/stations/:id/waiting/next", printJobHandler.CallNextWaiting)
 				operatorQueue.GET("/stations/:id/waiting", printJobHandler.GetWaitingList)

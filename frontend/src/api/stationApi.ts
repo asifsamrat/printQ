@@ -17,6 +17,19 @@ export async function getStationById(stationId: string): Promise<PrintStation> {
   return response.data;
 }
 
+export async function createStation(data: {
+  name: string;
+  description?: string;
+  address: string;
+  phone?: string;
+}): Promise<PrintStation> {
+  const response = await api.post<{ station: PrintStation } | PrintStation>("/stations", data);
+  if ("station" in response.data) {
+    return response.data.station;
+  }
+  return response.data;
+}
+
 export async function updateStation(
   stationId: string,
   data: Partial<Pick<PrintStation, "name" | "description" | "address" | "phone" | "is_open">>

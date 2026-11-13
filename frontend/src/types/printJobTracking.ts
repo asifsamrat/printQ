@@ -4,12 +4,21 @@ import type {
   PaperSize,
 } from "./printJob";
 
+export interface PrintJobTrackingFile {
+  id: string;
+  original_filename: string;
+  file_size: number;
+  mime_type: string;
+}
+
 export interface PrintJobTracking {
   id: string;
   user_id?: string;
   station_id: string;
   station_name: string;
   file_name?: string;
+  file_names?: string[];
+  files?: PrintJobTrackingFile[];
   serial_number: number | null;
   status: PrintJobStatus;
   copies: number;
@@ -19,7 +28,9 @@ export interface PrintJobTracking {
   total_pages?: number | null;
 
   queue_position: number | null;
+  queue_count?: number | null;
   last_finished_serial?: number | null;
+  total_station_serial?: number | null;
 
   waiting_number: number | null;
   waiting_position?: number | null;

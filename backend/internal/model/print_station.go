@@ -10,6 +10,8 @@ type PrintStation struct {
 	Phone       *string   `json:"phone,omitempty"`
 	IsOpen      bool      `json:"is_open"`
 	CreatedBy   string    `json:"created_by"`
+	OwnerEmail  *string   `json:"owner_email,omitempty"`
+	OwnerName   *string   `json:"owner_name,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

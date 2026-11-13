@@ -31,6 +31,75 @@ func NewPrintJobService(
 	}
 }
 
+func (s *PrintJobService) CreateJobWithFiles(
+	ctx context.Context,
+	userID *string,
+	req *model.CreatePrintJobRequest,
+	fileHeaders []*multipart.FileHeader,
+) (*model.PrintJob, error) {
+	if len(fileHeaders) == 0 {
+		return nil, errors.New("no files provided")
+	}
+
+	station, err := s.stationRepo.FindByID(ctx, req.StationID)
+	if err != nil {
+		return nil, errors.New("print station not found")
+	}
+
+	if !station.IsOpen {
+		return nil, errors.New("station is currently closed")
+	}
+
+	var files []*model.PrintJobFile
+	for _, fh := range fileHeaders {
+		storedName, fullPath, err := s.storage.SaveUploadedFile(fh)
+		if err != nil {
+			return nil, err
+		}
+
+		files = append(files, &model.PrintJobFile{
+			OriginalName:   fh.Filename,
+			StoredFilename: storedName,
+			StoragePath:    fullPath,
+			MimeType:       fh.Header.Get("Content-Type"),
+			FileSize:       fh.Size,
+		})
+	}
+
+	job := &model.PrintJob{
+		UserID:      userID,
+		StationID:   req.StationID,
+		Status:      model.StatusQueued,
+		Copies:      req.Copies,
+		ColorMode:   req.ColorMode,
+		PaperSize:   req.PaperSize,
+		DoubleSided: req.DoubleSided,
+	}
+
+	if req.TotalPages > 0 {
+		totalPages := req.TotalPages
+		job.TotalPages = &totalPages
+	}
+
+	if err := s.queueRepo.CreateQueuedJobWithFiles(ctx, job, files); err != nil {
+		return nil, err
+	}
+
+	if s.hub != nil {
+		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
+			Type:      model.EventQueueUpdated,
+			StationID: job.StationID,
+			Data: map[string]any{
+				"job_id":        job.ID,
+				"serial_number": job.SerialNumber,
+				"status":        job.Status,
+			},
+		})
+	}
+
+	return job, nil
+}
+
 func (s *PrintJobService) CreateJob(
 	ctx context.Context,
 	userID *string,
@@ -330,4 +399,18 @@ func (s *PrintJobService) DeleteJob(
 	userID string,
 ) error {
 	return s.queueRepo.DeleteJob(ctx, jobID, userID)
+}
+
+func (s *PrintJobService) GetJobFile(
+	ctx context.Context,
+	fileID string,
+) (*model.PrintJobFile, error) {
+	return s.queueRepo.GetJobFileByID(ctx, fileID)
+}
+
+func (s *PrintJobService) GetStationSummary(
+	ctx context.Context,
+	stationID string,
+) (*model.StationSummaryResponse, error) {
+	return s.queueRepo.GetStationSummary(ctx, stationID)
 }

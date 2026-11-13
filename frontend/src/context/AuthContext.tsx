@@ -22,6 +22,7 @@ interface AuthContextType {
   loginWithGoogle: (credential: string) => Promise<void>;
   register: (data: RegisterRequest) => Promise<void>;
   switchRole: (role: "CUSTOMER" | "OPERATOR" | "ADMIN") => Promise<void>;
+  updateProfile: (data: { name: string; role: "CUSTOMER" | "OPERATOR" }) => Promise<void>;
   logout: () => void;
 }
 
@@ -106,6 +107,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(updatedUser);
   };
 
+  const updateProfile = async (data: { name: string; role: "CUSTOMER" | "OPERATOR" }) => {
+    const response = await api.patch<LoginResponse>("/users/profile", data);
+
+    const token = response.data.access_token || response.data.token || "";
+    const updatedUser = response.data.user;
+
+    localStorage.setItem("access_token", token);
+    localStorage.setItem("user", JSON.stringify(updatedUser));
+    setUser(updatedUser);
+  };
+
   const logout = () => {
     localStorage.removeItem("access_token");
     localStorage.removeItem("user");
@@ -114,7 +126,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, loginWithGoogle, register, switchRole, logout }}
+      value={{ user, loading, login, loginWithGoogle, register, switchRole, updateProfile, logout }}
     >
       {children}
     </AuthContext.Provider>

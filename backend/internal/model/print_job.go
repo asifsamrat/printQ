@@ -37,6 +37,8 @@ type PrintJob struct {
 	StationID    string         `json:"station_id"`
 	SerialNumber *int           `json:"serial_number,omitempty"`
 	Status       PrintJobStatus `json:"status"`
+	FileName     *string        `json:"file_name,omitempty"`
+	Files        []PrintJobFile `json:"files,omitempty"`
 
 	Copies      int       `json:"copies"`
 	ColorMode   ColorMode `json:"color_mode"`
@@ -69,5 +71,15 @@ type CreatePrintJobRequest struct {
 	PaperSize   PaperSize `form:"paper_size" binding:"required"`
 	DoubleSided bool      `form:"double_sided"`
 	TotalPages  int       `form:"total_pages"`
+}
+
+type StationSummaryResponse struct {
+	TotalPrinted  int `json:"total_printed"`
+	TotalRejected int `json:"total_rejected"`
+	TodayPrinted  int `json:"today_printed"`
+	WeekPrinted   int `json:"week_printed"`
+	MonthPrinted  int `json:"month_printed"`
+	QueueCount    int `json:"queue_count"`
+	WaitingCount  int `json:"waiting_count"`
 }
 

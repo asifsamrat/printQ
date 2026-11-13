@@ -160,20 +160,46 @@ func (r *QueueRepository) CreateQueuedJob(
 		&file.ID,
 		&file.CreatedAt,
 	)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	job.FileName = &file.OriginalName
+	job.Files = []model.PrintJobFile{*file}
+	return nil
+}
+
+func (r *QueueRepository) CreateQueuedJobWithFiles(
+	ctx context.Context,
+	job *model.PrintJob,
+	files []*model.PrintJobFile,
+) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var nextSerial int
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT COALESCE(MAX(serial_number), 0) + 1
+		FROM print_jobs
+		WHERE station_id = $1
+		`,
+		job.StationID,
+	).Scan(&nextSerial)
 	if err != nil {
 		return err
 	}
 
-	return tx.Commit(ctx)
-}
+	job.SerialNumber = &nextSerial
 
-func (r *QueueRepository) GetQueue(
-	ctx context.Context,
-	stationID string,
-) ([]model.PrintJob, error) {
-	query := `
-		SELECT
-			id,
+	err = tx.QueryRow(
+		ctx,
+		`
+		INSERT INTO print_jobs (
 			user_id,
 			station_id,
 			serial_number,
@@ -182,16 +208,115 @@ func (r *QueueRepository) GetQueue(
 			color_mode,
 			paper_size,
 			double_sided,
-			total_pages,
+			total_pages
+		)
+		VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9
+		)
+		RETURNING
+			id,
 			created_at,
-			called_at,
-			started_at,
-			completed_at,
 			updated_at
-		FROM print_jobs
-		WHERE station_id = $1
-		  AND status = 'QUEUED'
-		ORDER BY serial_number ASC
+		`,
+		job.UserID,
+		job.StationID,
+		job.SerialNumber,
+		job.Status,
+		job.Copies,
+		job.ColorMode,
+		job.PaperSize,
+		job.DoubleSided,
+		job.TotalPages,
+	).Scan(
+		&job.ID,
+		&job.CreatedAt,
+		&job.UpdatedAt,
+	)
+	if err != nil {
+		return err
+	}
+
+	var insertedFiles []model.PrintJobFile
+	for _, file := range files {
+		err = tx.QueryRow(
+			ctx,
+			`
+			INSERT INTO print_job_files (
+				print_job_id,
+				original_filename,
+				stored_filename,
+				storage_path,
+				mime_type,
+				file_size
+			)
+			VALUES (
+				$1, $2, $3, $4, $5, $6
+			)
+			RETURNING
+				id,
+				created_at
+			`,
+			job.ID,
+			file.OriginalName,
+			file.StoredFilename,
+			file.StoragePath,
+			file.MimeType,
+			file.FileSize,
+		).Scan(
+			&file.ID,
+			&file.CreatedAt,
+		)
+		if err != nil {
+			return err
+		}
+		file.PrintJobID = job.ID
+		insertedFiles = append(insertedFiles, *file)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	if len(insertedFiles) > 0 {
+		job.FileName = &insertedFiles[0].OriginalName
+		job.Files = insertedFiles
+	}
+	return nil
+}
+
+func (r *QueueRepository) GetQueue(
+	ctx context.Context,
+	stationID string,
+) ([]model.PrintJob, error) {
+	query := `
+		SELECT
+			p.id,
+			p.user_id,
+			p.station_id,
+			p.serial_number,
+			p.status,
+			p.copies,
+			p.color_mode,
+			p.paper_size,
+			p.double_sided,
+			p.total_pages,
+			p.created_at,
+			p.called_at,
+			p.started_at,
+			p.completed_at,
+			p.updated_at,
+			f.original_filename
+		FROM print_jobs p
+		LEFT JOIN LATERAL (
+			SELECT 
+				MIN(original_filename) AS original_filename,
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names
+			FROM print_job_files
+			WHERE print_job_id = p.id
+		) f ON true
+		WHERE p.station_id = $1
+		  AND p.status = 'QUEUED'
+		ORDER BY p.serial_number ASC
 	`
 
 	rows, err := r.db.Query(ctx, query, stationID)
@@ -219,6 +344,7 @@ func (r *QueueRepository) GetQueue(
 			&job.StartedAt,
 			&job.CompletedAt,
 			&job.UpdatedAt,
+			&job.FileName,
 		); err != nil {
 			return nil, err
 		}
@@ -926,6 +1052,8 @@ func (r *QueueRepository) GetTrackingByID(
 			p.station_id,
 			s.name AS station_name,
 			f.original_filename,
+			f.file_names,
+			f.files_json,
 			p.serial_number,
 			w.waiting_number,
 			p.status,
@@ -953,18 +1081,41 @@ func (r *QueueRepository) GetTrackingByID(
 				FROM print_jobs c
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
-			) AS last_finished_serial
+			) AS last_finished_serial,
+			(
+				SELECT sqc.last_serial_number
+				FROM station_queue_counters sqc
+				WHERE sqc.station_id = p.station_id
+			) AS total_station_serial,
+			(
+				SELECT COUNT(*)
+				FROM print_jobs qcount
+				WHERE qcount.station_id = p.station_id
+				  AND qcount.status = 'QUEUED'
+			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
 			ON s.id = p.station_id
 		LEFT JOIN waiting_list w
 			ON w.print_job_id = p.id
 		LEFT JOIN LATERAL (
-			SELECT original_filename
+			SELECT 
+				MIN(original_filename) AS original_filename,
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names,
+				COALESCE(
+					json_agg(
+						json_build_object(
+							'id', id,
+							'original_filename', original_filename,
+							'file_size', file_size,
+							'mime_type', mime_type
+						)
+						ORDER BY created_at ASC
+					),
+					'[]'::json
+				) AS files_json
 			FROM print_job_files
 			WHERE print_job_id = p.id
-			ORDER BY created_at ASC
-			LIMIT 1
 		) f ON true
 		WHERE p.id = $1
 		  AND (p.user_id = $2 OR p.user_id IS NULL)
@@ -986,6 +1137,8 @@ func (r *QueueRepository) GetUserJobs(
 			p.station_id,
 			s.name AS station_name,
 			f.original_filename,
+			f.file_names,
+			f.files_json,
 			p.serial_number,
 			w.waiting_number,
 			p.status,
@@ -1013,18 +1166,41 @@ func (r *QueueRepository) GetUserJobs(
 				FROM print_jobs c
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
-			) AS last_finished_serial
+			) AS last_finished_serial,
+			(
+				SELECT sqc.last_serial_number
+				FROM station_queue_counters sqc
+				WHERE sqc.station_id = p.station_id
+			) AS total_station_serial,
+			(
+				SELECT COUNT(*)
+				FROM print_jobs qcount
+				WHERE qcount.station_id = p.station_id
+				  AND qcount.status = 'QUEUED'
+			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
 			ON s.id = p.station_id
 		LEFT JOIN waiting_list w
 			ON w.print_job_id = p.id
 		LEFT JOIN LATERAL (
-			SELECT original_filename
+			SELECT 
+				MIN(original_filename) AS original_filename,
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names,
+				COALESCE(
+					json_agg(
+						json_build_object(
+							'id', id,
+							'original_filename', original_filename,
+							'file_size', file_size,
+							'mime_type', mime_type
+						)
+						ORDER BY created_at ASC
+					),
+					'[]'::json
+				) AS files_json
 			FROM print_job_files
 			WHERE print_job_id = p.id
-			ORDER BY created_at ASC
-			LIMIT 1
 		) f ON true
 		WHERE p.user_id = $1
 		ORDER BY p.created_at DESC
@@ -1152,6 +1328,8 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 			p.station_id,
 			s.name AS station_name,
 			f.original_filename,
+			f.file_names,
+			f.files_json,
 			p.serial_number,
 			w.waiting_number,
 			p.status,
@@ -1179,18 +1357,41 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 				FROM print_jobs c
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
-			) AS last_finished_serial
+			) AS last_finished_serial,
+			(
+				SELECT sqc.last_serial_number
+				FROM station_queue_counters sqc
+				WHERE sqc.station_id = p.station_id
+			) AS total_station_serial,
+			(
+				SELECT COUNT(*)
+				FROM print_jobs qcount
+				WHERE qcount.station_id = p.station_id
+				  AND qcount.status = 'QUEUED'
+			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
 			ON s.id = p.station_id
 		LEFT JOIN waiting_list w
 			ON w.print_job_id = p.id
 		LEFT JOIN LATERAL (
-			SELECT original_filename
+			SELECT 
+				MIN(original_filename) AS original_filename,
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names,
+				COALESCE(
+					json_agg(
+						json_build_object(
+							'id', id,
+							'original_filename', original_filename,
+							'file_size', file_size,
+							'mime_type', mime_type
+						)
+						ORDER BY created_at ASC
+					),
+					'[]'::json
+				) AS files_json
 			FROM print_job_files
 			WHERE print_job_id = p.id
-			ORDER BY created_at ASC
-			LIMIT 1
 		) f ON true
 		WHERE p.id = $1
 	`
@@ -1202,16 +1403,22 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 	var job model.PrintJobTrackingResponse
 	var originalFilename *string
+	var fileNames []string
+	var filesJSON []byte
 	var status string
 	var totalPages pgtype.Int4
 	var queuePosition pgtype.Int8
 	var lastFinishedSerial pgtype.Int4
+	var totalStationSerial pgtype.Int4
+	var queueCount pgtype.Int8
 
 	err := row.Scan(
 		&job.ID,
 		&job.StationID,
 		&job.StationName,
 		&originalFilename,
+		&fileNames,
+		&filesJSON,
 		&job.SerialNumber,
 		&job.WaitingNumber,
 		&status,
@@ -1226,6 +1433,8 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		&job.CompletedAt,
 		&queuePosition,
 		&lastFinishedSerial,
+		&totalStationSerial,
+		&queueCount,
 	)
 
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1236,6 +1445,10 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 	}
 
 	job.FileName = originalFilename
+	job.FileNames = fileNames
+	if len(filesJSON) > 0 {
+		_ = json.Unmarshal(filesJSON, &job.Files)
+	}
 	job.Status = model.PrintJobStatus(status)
 
 	if totalPages.Valid {
@@ -1253,7 +1466,90 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		job.LastFinishedSerial = &lastVal
 	}
 
+	if totalStationSerial.Valid {
+		totVal := int(totalStationSerial.Int32)
+		job.TotalStationSerial = &totVal
+	}
+
+	if queueCount.Valid {
+		qcVal := int(queueCount.Int64)
+		job.QueueCount = &qcVal
+	}
+
 	return &job, nil
+}
+
+func (r *QueueRepository) GetJobFileByID(
+	ctx context.Context,
+	fileID string,
+) (*model.PrintJobFile, error) {
+	query := `
+		SELECT
+			id,
+			print_job_id,
+			original_filename,
+			stored_filename,
+			storage_path,
+			mime_type,
+			file_size,
+			created_at
+		FROM print_job_files
+		WHERE id = $1
+	`
+	var file model.PrintJobFile
+	err := r.db.QueryRow(ctx, query, fileID).Scan(
+		&file.ID,
+		&file.PrintJobID,
+		&file.OriginalName,
+		&file.StoredFilename,
+		&file.StoragePath,
+		&file.MimeType,
+		&file.FileSize,
+		&file.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errors.New("file not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+func (r *QueueRepository) GetStationSummary(ctx context.Context, stationID string) (*model.StationSummaryResponse, error) {
+	query := `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'COMPLETED') AS total_printed,
+			COUNT(*) FILTER (WHERE status IN ('CANCELLED', 'FAILED')) AS total_rejected,
+			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= CURRENT_DATE) AS today_printed,
+			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= NOW() - INTERVAL '7 days') AS week_printed,
+			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= NOW() - INTERVAL '30 days') AS month_printed,
+			COUNT(*) FILTER (WHERE status = 'QUEUED') AS queue_count,
+			COALESCE((
+				SELECT COUNT(*) 
+				FROM waiting_list w 
+				JOIN print_jobs pj ON pj.id = w.print_job_id 
+				WHERE pj.station_id = $1 AND w.status = 'WAITING'
+			), 0) AS waiting_count
+		FROM print_jobs
+		WHERE station_id = $1
+	`
+
+	var summary model.StationSummaryResponse
+	err := r.db.QueryRow(ctx, query, stationID).Scan(
+		&summary.TotalPrinted,
+		&summary.TotalRejected,
+		&summary.TodayPrinted,
+		&summary.WeekPrinted,
+		&summary.MonthPrinted,
+		&summary.QueueCount,
+		&summary.WaitingCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &summary, nil
 }
 
 func insertNotificationTx(

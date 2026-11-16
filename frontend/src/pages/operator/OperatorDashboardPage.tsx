@@ -16,10 +16,13 @@ import {
   Calendar,
   Layers,
   Power,
-  MapPin,
-  Phone,
   Save,
   FileText,
+  Menu,
+  X,
+  Mail,
+  Lock,
+  Check,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
@@ -29,9 +32,12 @@ import {
   getStationWaitingList,
   getStationSummary,
   callNextWaitingCustomer,
+  startPrintingJob,
+  completePrintingJob,
+  markCustomerAbsent,
   type StationSummaryResponse,
 } from "../../api/operatorApi";
-import { updateStation, createStation } from "../../api/stationApi";
+import { updateStation } from "../../api/stationApi";
 import type { OperatorStation, WaitingListEntry } from "../../types/operator";
 import type { PrintJob } from "../../types/printJob";
 import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWebSocket";
@@ -39,7 +45,7 @@ import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWe
 type NavTab = "queue" | "waiting" | "summary" | "settings" | "profile";
 
 export default function OperatorDashboardPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateSettings } = useAuth();
   const navigate = useNavigate();
 
   // Navigation tab state
@@ -53,17 +59,69 @@ export default function OperatorDashboardPage() {
   // Real overall summary metrics fetched from database
   const [summaryData, setSummaryData] = useState<StationSummaryResponse | null>(null);
 
-  // Station settings state
-  const [stationName, setStationName] = useState("");
-  const [stationAddress, setStationAddress] = useState("");
-  const [stationPhone, setStationPhone] = useState("");
+  // Station state
   const [stationIsOpen, setStationIsOpen] = useState(false);
-  const [settingsSuccess, setSettingsSuccess] = useState("");
+
+  // Account Settings state (Name & Password)
+  const [accountName, setAccountName] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountSuccess, setAccountSuccess] = useState("");
+  const [accountError, setAccountError] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (user?.name) {
+      setAccountName(user.name);
+    }
+  }, [user?.name]);
+
+  const handleSaveAccountSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountName.trim()) {
+      setAccountError("Name cannot be empty");
+      return;
+    }
+
+    if (newPassword || confirmPassword) {
+      if (newPassword.length < 6) {
+        setAccountError("New password must be at least 6 characters");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setAccountError("New password and confirm password do not match");
+        return;
+      }
+    }
+
+    try {
+      setAccountLoading(true);
+      setAccountError("");
+      setAccountSuccess("");
+      await updateSettings({
+        name: accountName.trim(),
+        current_password: currentPassword || undefined,
+        new_password: newPassword || undefined,
+      });
+      setAccountSuccess("Account credentials updated successfully!");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setTimeout(() => setAccountSuccess(""), 4000);
+    } catch (err: any) {
+      console.error("Failed to update account settings:", err);
+      setAccountError(err?.response?.data?.error || "Failed to update account settings");
+    } finally {
+      setAccountLoading(false);
+    }
+  };
 
   // Switch to customer mode
   const handleSwitchToCustomer = () => {
@@ -99,9 +157,6 @@ export default function OperatorDashboardPage() {
       if (data && data.length > 0) {
         const primary = data[0];
         setStation(primary);
-        setStationName(primary.name);
-        setStationAddress(primary.address || "");
-        setStationPhone(primary.phone || "");
         setStationIsOpen(primary.is_open);
         await loadStationData(primary.id);
       }
@@ -168,6 +223,84 @@ export default function OperatorDashboardPage() {
     }
   };
 
+  // Move job to Waiting list (customer absent / hold)
+  const handleWaitJob = async (jobId: string) => {
+    if (!station) return;
+    try {
+      setActionLoading(true);
+      setError("");
+      await markCustomerAbsent(jobId);
+      await loadStationData(station.id);
+    } catch (err: any) {
+      console.error("Failed to put job on wait:", err);
+      setError(err?.response?.data?.error || "Failed to move job to waiting list.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Open file in local print mode
+  const handlePrintJob = async (job: PrintJob) => {
+    if (!station) return;
+    try {
+      setActionLoading(true);
+      setError("");
+
+      // 1. Advance status to PRINTING in database
+      await startPrintingJob(job.id);
+      await loadStationData(station.id);
+
+      // 2. Resolve document file target id
+      const targetFileId = (job.files && job.files.length > 0 && job.files[0].id) 
+        ? job.files[0].id 
+        : job.id;
+
+      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+      const fileUrl = `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
+
+      // 3. Open the actual document file in a new tab for direct printing
+      const printWin = window.open(fileUrl, "_blank");
+      if (printWin) {
+        printWin.focus();
+        // Trigger browser's native print dialogue once loaded
+        printWin.addEventListener("load", () => {
+          setTimeout(() => {
+            try {
+              printWin.print();
+            } catch (e) {
+              console.error("Print dialog trigger:", e);
+            }
+          }, 300);
+        });
+      }
+    } catch (err: any) {
+      console.error("Failed to start printing:", err);
+      const targetFileId = (job.files && job.files.length > 0 && job.files[0].id) 
+        ? job.files[0].id 
+        : job.id;
+      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+      window.open(`${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`, "_blank");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Mark job as completed
+  const handleCompleteJob = async (jobId: string) => {
+    if (!station) return;
+    try {
+      setActionLoading(true);
+      setError("");
+      await completePrintingJob(jobId);
+      await loadStationData(station.id);
+    } catch (err: any) {
+      console.error("Failed to complete job:", err);
+      setError(err?.response?.data?.error || "Failed to mark job as complete.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   // Toggle station Open / Closed status
   const handleToggleOpenStatus = async () => {
     if (!station) return;
@@ -184,44 +317,7 @@ export default function OperatorDashboardPage() {
     }
   };
 
-  // Save or Create station settings
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setActionLoading(true);
-      setSettingsSuccess("");
-      setError("");
-
-      if (!station) {
-        // Create new station for this user
-        const created = await createStation({
-          name: stationName,
-          address: stationAddress,
-          phone: stationPhone,
-        });
-        setStation(created);
-        setStationIsOpen(created.is_open);
-        setSettingsSuccess("Station created successfully! You can now manage your queue.");
-        await loadStations();
-      } else {
-        // Update existing station
-        const updated = await updateStation(station.id, {
-          name: stationName,
-          address: stationAddress,
-          phone: stationPhone,
-          is_open: stationIsOpen,
-        });
-        setStation(updated);
-        setSettingsSuccess("Station settings updated successfully!");
-      }
-      setTimeout(() => setSettingsSuccess(""), 3000);
-    } catch (err: any) {
-      console.error("Failed to save station settings:", err);
-      setError(err?.response?.data?.error || "Failed to update station settings.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
+  // Save or Create station settings removed as not needed per user request
 
   // Metrics for Summary Tab (from real database query)
   const totalCompleted = summaryData?.total_printed ?? 0;
@@ -255,7 +351,7 @@ export default function OperatorDashboardPage() {
             </span>
           </div>
 
-          {/* Right Header Controls: Open/Close status & Profile Menu */}
+          {/* Right Header Controls: Open/Close status & Profile Menu / Mobile Burger */}
           <div className="flex items-center gap-2 sm:gap-3">
             {station && (
               <button
@@ -274,8 +370,8 @@ export default function OperatorDashboardPage() {
               </button>
             )}
 
-            {/* Profile Avatar & Dropdown */}
-            <div className="relative">
+            {/* DESKTOP Profile Avatar & Dropdown (hidden on mobile, handled via Burger menu) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() => setDropdownOpen(!dropdownOpen)}
@@ -284,7 +380,7 @@ export default function OperatorDashboardPage() {
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-700 text-sm font-bold text-white shadow-sm">
                   {userInitial}
                 </div>
-                <div className="hidden text-left md:block">
+                <div className="text-left">
                   <p className="text-xs font-bold text-slate-900 leading-tight">
                     {user?.name || "Station"}
                   </p>
@@ -306,8 +402,34 @@ export default function OperatorDashboardPage() {
 
                     <button
                       type="button"
-                      onClick={handleSwitchToCustomer}
+                      onClick={() => {
+                        setActiveTab("profile");
+                        setDropdownOpen(false);
+                      }}
                       className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <User size={14} className="text-slate-500" />
+                      <span>Profile</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab("settings");
+                        setDropdownOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                    >
+                      <Settings size={14} className="text-slate-500" />
+                      <span>Settings</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-100" />
+
+                    <button
+                      type="button"
+                      onClick={handleSwitchToCustomer}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
                     >
                       <ArrowRightLeft size={14} className="text-primary-600" />
                       <span>Switch to Customer</span>
@@ -323,6 +445,166 @@ export default function OperatorDashboardPage() {
                       <LogOut size={14} />
                       <span>Log Out</span>
                     </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* MOBILE ONLY (md:hidden): Burger Menu button */}
+            <div className="relative md:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none"
+                aria-expanded={mobileMenuOpen}
+                aria-label="Toggle navigation menu"
+              >
+                {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+              </button>
+
+              {/* Mobile Burger Menu Drawer (opens directly under navbar bottom border) */}
+              {mobileMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs"
+                    onClick={() => setMobileMenuOpen(false)}
+                  />
+                  <div className="absolute top-full right-0 z-50 mt-2.5 w-72 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150">
+                    {/* User Profile Header */}
+                    <div className="flex items-center gap-3 border-b border-slate-100 px-2 py-2">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-700 text-sm font-bold text-white shadow-sm">
+                        {userInitial}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold text-slate-900">
+                          {user?.name || "Station"}
+                        </p>
+                        <p className="truncate text-xs text-slate-500">
+                          {station?.name || user?.email}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* All Navigation Features inside Burger Menu */}
+                    <div className="space-y-1 py-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("queue");
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
+                          activeTab === "queue"
+                            ? "bg-primary-50 text-primary-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <ListOrdered size={16} className="text-primary-600" />
+                          <span>Queue Documents</span>
+                        </div>
+                        <span className="rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-bold text-primary-800">
+                          {queue.length}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("waiting");
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
+                          activeTab === "waiting"
+                            ? "bg-primary-50 text-primary-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <Clock size={16} className="text-amber-600" />
+                          <span>Waiting Queue</span>
+                        </div>
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                          {waitingList.length}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("summary");
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
+                          activeTab === "summary"
+                            ? "bg-primary-50 text-primary-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <BarChart3 size={16} className="text-blue-600" />
+                        <span>Overall Summary</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("settings");
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
+                          activeTab === "settings"
+                            ? "bg-primary-50 text-primary-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Settings size={16} className="text-slate-600" />
+                        <span>Settings</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab("profile");
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
+                          activeTab === "profile"
+                            ? "bg-primary-50 text-primary-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <User size={16} className="text-slate-600" />
+                        <span>Profile</span>
+                      </button>
+
+                      <div className="my-1 border-t border-slate-100" />
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          handleSwitchToCustomer();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition"
+                      >
+                        <ArrowRightLeft size={16} className="text-emerald-600" />
+                        <span>Switch to Customer</span>
+                      </button>
+
+                      <div className="my-1 border-t border-slate-100" />
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          logout();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-rose-600 hover:bg-rose-50 transition"
+                      >
+                        <LogOut size={16} />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
                   </div>
                 </>
               )}
@@ -414,85 +696,6 @@ export default function OperatorDashboardPage() {
           </div>
         </aside>
 
-        {/* Mobile Sub-Navigation Bar */}
-        <div className="md:hidden flex overflow-x-auto gap-2 pb-1.5 scrollbar-none w-full -mx-1 px-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab("queue")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "queue"
-              ? "bg-primary-600 text-white shadow-primary-200"
-              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-              }`}
-          >
-            <ListOrdered size={15} />
-            <span>Queue Documents</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${activeTab === "queue"
-                ? "bg-white/20 text-white"
-                : "bg-primary-100 text-primary-800"
-                }`}
-            >
-              {queue.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("waiting")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "waiting"
-              ? "bg-primary-600 text-white shadow-primary-200"
-              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-              }`}
-          >
-            <Clock size={15} />
-            <span>Waiting</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${activeTab === "waiting"
-                ? "bg-white/20 text-white"
-                : "bg-amber-100 text-amber-800"
-                }`}
-            >
-              {waitingList.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("summary")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "summary"
-              ? "bg-primary-600 text-white shadow-primary-200"
-              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-              }`}
-          >
-            <BarChart3 size={15} />
-            <span>Summary</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("settings")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "settings"
-              ? "bg-primary-600 text-white shadow-primary-200"
-              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-              }`}
-          >
-            <Settings size={15} />
-            <span>Settings</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("profile")}
-            className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold whitespace-nowrap transition shadow-sm ${activeTab === "profile"
-              ? "bg-primary-600 text-white shadow-primary-200"
-              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
-              }`}
-          >
-            <User size={15} />
-            <span>Profile</span>
-          </button>
-        </div>
-
         {/* Content Panel Area */}
         <main className="flex-1 min-w-0 space-y-5">
           {error && (
@@ -576,6 +779,47 @@ export default function OperatorDashboardPage() {
                             <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200">
                               {job.status}
                             </span>
+
+                            {/* Action Buttons: Wait button and Print button */}
+                            <div className="flex items-center gap-1.5 ml-1">
+                              {/* Wait Button */}
+                              <button
+                                type="button"
+                                onClick={() => handleWaitJob(job.id)}
+                                disabled={actionLoading || job.status === "COMPLETED"}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-700 shadow-xs hover:bg-amber-100 disabled:opacity-50 transition"
+                                title="Move customer to waiting list"
+                              >
+                                <Clock size={13} />
+                                <span>Wait</span>
+                              </button>
+
+                              {/* Print Button */}
+                              <button
+                                type="button"
+                                onClick={() => handlePrintJob(job)}
+                                disabled={actionLoading || job.status === "COMPLETED"}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition"
+                                title="Send to printer and open print dialog"
+                              >
+                                <Printer size={13} />
+                                <span>Print</span>
+                              </button>
+
+                              {/* Complete Button if in PRINTING status */}
+                              {job.status === "PRINTING" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCompleteJob(job.id)}
+                                  disabled={actionLoading}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-primary-700 disabled:opacity-50 transition"
+                                  title="Mark as completed"
+                                >
+                                  <Check size={13} />
+                                  <span>Done</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -711,74 +955,128 @@ export default function OperatorDashboardPage() {
             </div>
           )}
 
-          {/* TAB 4: STATION SETTINGS */}
+          {/* TAB 4: SETTINGS */}
           {!loading && activeTab === "settings" && (
-            <div className="space-y-5">
+            <div className="space-y-6">
+              {/* Account Settings (Name & Password) */}
               <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
                 <div className="border-b border-slate-100 pb-3">
-                  <h2 className="text-base font-bold text-slate-900">Station Configuration</h2>
-                  <p className="text-xs text-slate-500">Manage station identity, opening status, and details</p>
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-50 text-primary-600">
+                      <Settings size={16} />
+                    </div>
+                    <h2 className="text-base font-bold text-slate-900">Settings</h2>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">Manage your station name and password</p>
                 </div>
 
-                {settingsSuccess && (
-                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
-                    {settingsSuccess}
+                {accountSuccess && (
+                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+                    <Check size={16} className="text-emerald-600 shrink-0" />
+                    <span>{accountSuccess}</span>
                   </div>
                 )}
 
-                <form onSubmit={handleSaveSettings} className="mt-5 space-y-4">
+                {accountError && (
+                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                    {accountError}
+                  </div>
+                )}
+
+                <form onSubmit={handleSaveAccountSettings} className="mt-5 space-y-4">
+                  {/* Read-only email */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Station Name</label>
-                    <input
-                      type="text"
-                      value={stationName}
-                      onChange={(e) => setStationName(e.target.value)}
-                      required
-                      className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-medium text-slate-800 outline-none focus:border-primary-500"
-                    />
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                      Email Address
+                    </label>
+                    <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                      <Mail size={14} className="text-slate-400 shrink-0" />
+                      <span className="font-medium truncate">{user?.email || "—"}</span>
+                    </div>
                   </div>
 
+                  {/* Name field */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Station Address</label>
-                    <input
-                      type="text"
-                      value={stationAddress}
-                      onChange={(e) => setStationAddress(e.target.value)}
-                      required
-                      className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-medium text-slate-800 outline-none focus:border-primary-500"
-                    />
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
+                      Full Name
+                    </label>
+                    <div className="relative">
+                      <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        required
+                        value={accountName}
+                        onChange={(e) => setAccountName(e.target.value)}
+                        placeholder="Your name"
+                        className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
-                    <input
-                      type="text"
-                      value={stationPhone}
-                      onChange={(e) => setStationPhone(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-medium text-slate-800 outline-none focus:border-primary-500"
-                    />
+                  {/* Password Change Sub-section */}
+                  <div className="border-t border-slate-100 pt-3 space-y-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Change Password</p>
+                    <p className="text-[11px] text-slate-500">Leave blank if you do not wish to update your password.</p>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Current Password
+                      </label>
+                      <div className="relative">
+                        <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="password"
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          placeholder="Current password (if setting a new password)"
+                          className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          New Password
+                        </label>
+                        <div className="relative">
+                          <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            placeholder="Min 6 chars"
+                            className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Confirm New Password
+                        </label>
+                        <div className="relative">
+                          <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="Re-enter new password"
+                            className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="pt-2">
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={stationIsOpen}
-                        onChange={(e) => setStationIsOpen(e.target.checked)}
-                        className="h-4 w-4 rounded accent-primary-600"
-                      />
-                      <span>Station is Open & Ready for customer submissions</span>
-                    </label>
-                  </div>
-
-                  <div className="pt-3">
                     <button
                       type="submit"
-                      disabled={actionLoading}
+                      disabled={accountLoading}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-primary-700 disabled:opacity-50"
                     >
                       <Save size={14} />
-                      <span>{actionLoading ? "Saving..." : "Save Settings"}</span>
+                      <span>{accountLoading ? "Saving..." : "Save Settings"}</span>
                     </button>
                   </div>
                 </form>
@@ -792,7 +1090,7 @@ export default function OperatorDashboardPage() {
               <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
                 <div className="border-b border-slate-100 pb-3">
                   <h2 className="text-base font-bold text-slate-900">Operator Profile</h2>
-                  <p className="text-xs text-slate-500">Account and assigned printing station overview</p>
+                  <p className="text-xs text-slate-500">Account and printing station overview</p>
                 </div>
 
                 <div className="mt-5 space-y-4 text-xs">
@@ -809,19 +1107,26 @@ export default function OperatorDashboardPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2 mt-4">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Assigned Printing Station
-                    </h4>
-                    <p className="font-bold text-slate-900">{station?.name || "No station assigned"}</p>
-                    <p className="text-slate-600 flex items-center gap-1">
-                      <MapPin size={12} className="text-slate-400" />
-                      <span>{station?.address || "—"}</span>
-                    </p>
-                    <p className="text-slate-600 flex items-center gap-1">
-                      <Phone size={12} className="text-slate-400" />
-                      <span>{station?.phone || "—"}</span>
-                    </p>
+                  <div className="space-y-3 pt-2">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                        Full Name
+                      </label>
+                      <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
+                        <User size={14} className="text-slate-400 shrink-0" />
+                        <span className="font-semibold">{user?.name}</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                        Email Address
+                      </label>
+                      <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
+                        <Mail size={14} className="text-slate-400 shrink-0" />
+                        <span className="font-semibold truncate">{user?.email || "No email linked"}</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>

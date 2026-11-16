@@ -305,17 +305,30 @@ func (r *QueueRepository) GetQueue(
 			p.started_at,
 			p.completed_at,
 			p.updated_at,
-			f.original_filename
+			f.original_filename,
+			f.file_names,
+			COALESCE(f.files_json, '[]'::json)
 		FROM print_jobs p
 		LEFT JOIN LATERAL (
 			SELECT 
 				MIN(original_filename) AS original_filename,
-				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names,
+				json_agg(
+					json_build_object(
+						'id', id,
+						'print_job_id', print_job_id,
+						'original_filename', original_filename,
+						'stored_filename', stored_filename,
+						'file_size', file_size,
+						'mime_type', mime_type,
+						'created_at', created_at
+					) ORDER BY created_at ASC
+				) AS files_json
 			FROM print_job_files
 			WHERE print_job_id = p.id
 		) f ON true
 		WHERE p.station_id = $1
-		  AND p.status = 'QUEUED'
+		  AND p.status IN ('QUEUED', 'CALLED', 'PRINTING')
 		ORDER BY p.serial_number ASC
 	`
 
@@ -328,6 +341,8 @@ func (r *QueueRepository) GetQueue(
 	jobs := make([]model.PrintJob, 0)
 	for rows.Next() {
 		var job model.PrintJob
+		var fileNames []string
+		var filesJSON []byte
 		if err := rows.Scan(
 			&job.ID,
 			&job.UserID,
@@ -345,8 +360,14 @@ func (r *QueueRepository) GetQueue(
 			&job.CompletedAt,
 			&job.UpdatedAt,
 			&job.FileName,
+			&fileNames,
+			&filesJSON,
 		); err != nil {
 			return nil, err
+		}
+		job.FileNames = fileNames
+		if len(filesJSON) > 0 {
+			_ = json.Unmarshal(filesJSON, &job.Files)
 		}
 		jobs = append(jobs, job)
 	}
@@ -508,7 +529,7 @@ func (r *QueueRepository) StartPrinting(
 			started_at = NOW(),
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status = 'CALLED'
+		  AND status IN ('QUEUED', 'CALLED')
 		RETURNING
 			id,
 			user_id,
@@ -680,7 +701,7 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 			status = 'OWNER_ABSENT',
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status = 'CALLED'
+		  AND status IN ('QUEUED', 'CALLED')
 		RETURNING
 			id,
 			user_id,
@@ -1483,6 +1504,7 @@ func (r *QueueRepository) GetJobFileByID(
 	ctx context.Context,
 	fileID string,
 ) (*model.PrintJobFile, error) {
+	// First check direct match in print_job_files
 	query := `
 		SELECT
 			id,
@@ -1495,6 +1517,9 @@ func (r *QueueRepository) GetJobFileByID(
 			created_at
 		FROM print_job_files
 		WHERE id = $1
+		   OR stored_filename = $1
+		   OR print_job_id = $1
+		LIMIT 1
 	`
 	var file model.PrintJobFile
 	err := r.db.QueryRow(ctx, query, fileID).Scan(
@@ -1507,13 +1532,40 @@ func (r *QueueRepository) GetJobFileByID(
 		&file.FileSize,
 		&file.CreatedAt,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errors.New("file not found")
+	if err == nil {
+		return &file, nil
 	}
-	if err != nil {
-		return nil, err
+
+	// If not found yet and fileID is a print_job ID, check if print_jobs has file record
+	queryJob := `
+		SELECT
+			p.id,
+			p.id,
+			COALESCE(p.file_name, 'document.pdf'),
+			COALESCE(p.stored_filename, ''),
+			COALESCE(p.storage_path, ''),
+			COALESCE(p.mime_type, 'application/pdf'),
+			COALESCE(p.file_size, 0),
+			p.created_at
+		FROM print_jobs p
+		WHERE p.id = $1
+		LIMIT 1
+	`
+	errJob := r.db.QueryRow(ctx, queryJob, fileID).Scan(
+		&file.ID,
+		&file.PrintJobID,
+		&file.OriginalName,
+		&file.StoredFilename,
+		&file.StoragePath,
+		&file.MimeType,
+		&file.FileSize,
+		&file.CreatedAt,
+	)
+	if errJob == nil && (file.StoredFilename != "" || file.StoragePath != "") {
+		return &file, nil
 	}
-	return &file, nil
+
+	return nil, errors.New("file not found")
 }
 
 func (r *QueueRepository) GetStationSummary(ctx context.Context, stationID string) (*model.StationSummaryResponse, error) {

@@ -60,9 +60,9 @@ export default function LoginPage() {
         </div>
 
         {/* Google One-Click Login */}
-        <div className="mb-6 flex flex-col items-center justify-center">
-          {import.meta.env.VITE_GOOGLE_CLIENT_ID &&
-          import.meta.env.VITE_GOOGLE_CLIENT_ID !== "your-actual-client-id.apps.googleusercontent.com" ? (
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID &&
+        import.meta.env.VITE_GOOGLE_CLIENT_ID !== "your-actual-client-id.apps.googleusercontent.com" && (
+          <div className="mb-6 flex flex-col items-center justify-center">
             <div className="w-full flex justify-center">
               <GoogleLogin
                 onSuccess={handleGoogleSuccess}
@@ -75,38 +75,31 @@ export default function LoginPage() {
                 width="360"
               />
             </div>
-          ) : (
-            <div className="w-full rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800">
-              <p className="font-semibold">Google Client ID required:</p>
-              <p className="mt-1">
-                Add your <code>VITE_GOOGLE_CLIENT_ID</code> in <code>frontend/.env</code> to enable Google One-Click sign-in. You can also sign in manually with email/password below.
-              </p>
-            </div>
-          )}
 
-          <div className="relative mt-6 flex w-full items-center justify-center">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-200"></div>
-            </div>
-            <div className="relative bg-white px-3 text-xs uppercase text-slate-400">
-              Or sign in with email/phone
+            <div className="relative mt-6 flex w-full items-center justify-center">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200"></div>
+              </div>
+              <div className="relative bg-white px-3 text-xs uppercase text-slate-400">
+                Or sign in with email
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Manual Gmail / Phone & Password Form */}
+        {/* Manual Email & Password Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-slate-700">
-              Gmail / Email or Phone
+              Email
             </label>
             <input
-              type="text"
+              type="email"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
               required
               className="w-full rounded-lg border border-slate-300 px-4 py-2.5 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100 text-sm"
-              placeholder="e.g. yourname@gmail.com or 017..."
+              placeholder="e.g. yourname@example.com"
             />
           </div>
 

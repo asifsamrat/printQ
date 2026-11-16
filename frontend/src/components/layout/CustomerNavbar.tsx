@@ -15,6 +15,7 @@ import {
   User as UserIcon,
   Check,
   Loader2,
+  Lock,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 
@@ -23,10 +24,11 @@ interface Props {
 }
 
 export default function CustomerNavbar({ onSendClick }: Props) {
-  const { user, logout, updateProfile } = useAuth();
+  const { user, logout, updateSettings } = useAuth();
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -34,15 +36,25 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
   // Settings Modal State
   const [editName, setEditName] = useState("");
-  const [editRole, setEditRole] = useState<"CUSTOMER" | "OPERATOR">("CUSTOMER");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSuccess, setSettingsSuccess] = useState(false);
   const [settingsError, setSettingsError] = useState("");
 
+  const handleOpenProfile = () => {
+    setDropdownOpen(false);
+    setMobileMenuOpen(false);
+    setProfileModalOpen(true);
+  };
+
   const handleOpenSettings = () => {
     if (user) {
       setEditName(user.name);
-      setEditRole(user.role === "OPERATOR" ? "OPERATOR" : "CUSTOMER");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
       setSettingsSuccess(false);
       setSettingsError("");
     }
@@ -57,25 +69,37 @@ export default function CustomerNavbar({ onSendClick }: Props) {
       setSettingsError("Name cannot be empty");
       return;
     }
+
+    if (newPassword || confirmPassword) {
+      if (newPassword.length < 6) {
+        setSettingsError("New password must be at least 6 characters");
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setSettingsError("New password and confirm password do not match");
+        return;
+      }
+    }
+
     try {
       setSavingSettings(true);
       setSettingsError("");
-      await updateProfile({
+      await updateSettings({
         name: editName.trim(),
-        role: editRole,
+        current_password: currentPassword || undefined,
+        new_password: newPassword || undefined,
       });
       setSettingsSuccess(true);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
       setTimeout(() => {
         setSettingsModalOpen(false);
         setSettingsSuccess(false);
-        // If switched to operator role from settings, redirect to operator
-        if (editRole === "OPERATOR" && user?.role !== "OPERATOR") {
-          navigate("/operator");
-        }
-      }, 700);
+      }, 900);
     } catch (err: any) {
-      console.error("Failed to update profile settings:", err);
-      setSettingsError(err?.response?.data?.error || "Failed to update profile");
+      console.error("Failed to update settings:", err);
+      setSettingsError(err?.response?.data?.error || "Failed to update settings");
     } finally {
       setSavingSettings(false);
     }
@@ -217,6 +241,16 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                       </div>
 
                       <div className="py-1">
+                        {/* 0. Profile */}
+                        <button
+                          type="button"
+                          onClick={handleOpenProfile}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 transition"
+                        >
+                          <UserIcon size={16} className="text-slate-400" />
+                          <span>Profile</span>
+                        </button>
+
                         {/* 1. My Jobs */}
                         <Link
                           to="/customer/jobs"
@@ -308,6 +342,18 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                     </div>
 
                     <div className="space-y-1 py-2">
+                      {/* 0. Profile */}
+                      <button
+                        type="button"
+                        onClick={handleOpenProfile}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
+                      >
+                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600 shrink-0">
+                          <UserIcon size={16} />
+                        </div>
+                        <span className="font-semibold text-slate-900">Profile</span>
+                      </button>
+
                       {/* 1. My Jobs */}
                       <Link
                         to="/customer/jobs"
@@ -379,6 +425,97 @@ export default function CustomerNavbar({ onSendClick }: Props) {
       </div>
       </header>
 
+      {/* Profile Modal - Clean read-only view of name and email */}
+      {profileModalOpen && user && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
+                  <UserIcon size={20} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">User Profile</h3>
+                  <p className="text-xs text-slate-500">Your account information</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Profile Info Display */}
+            <div className="mt-5 space-y-4">
+              <div className="flex items-center gap-3.5 pb-2 border-b border-slate-100">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-tr from-primary-700 to-emerald-500 text-xl font-bold text-white shadow-md shadow-primary-200">
+                  {initial}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-base font-bold text-slate-900 truncate">{user.name}</h4>
+                  <p className="text-xs text-slate-500 flex items-center gap-1.5 truncate mt-0.5">
+                    <Mail size={13} className="shrink-0 text-slate-400" />
+                    <span className="truncate">{user.email}</span>
+                  </p>
+                  <span className="mt-1.5 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-[11px] font-bold text-primary-700">
+                    {user.role} ACCOUNT
+                  </span>
+                </div>
+              </div>
+
+              {/* Detail cards */}
+              <div className="space-y-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Full Name
+                  </label>
+                  <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
+                    <UserIcon size={14} className="text-slate-400 shrink-0" />
+                    <span className="font-semibold">{user.name}</span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Email Address
+                  </label>
+                  <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
+                    <Mail size={14} className="text-slate-400 shrink-0" />
+                    <span className="font-semibold truncate">{user.email || "No email linked"}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModalOpen(false);
+                    handleOpenSettings();
+                  }}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition flex items-center gap-1.5"
+                >
+                  <Settings size={14} className="text-slate-500" />
+                  <span>Edit in Settings</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(false)}
+                  className="rounded-xl bg-primary-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-primary-700 transition"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Settings Modal - Rendered outside header at screen center */}
       {settingsModalOpen && user && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -390,8 +527,8 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                   <Settings size={20} />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Profile Settings</h3>
-                  <p className="text-xs text-slate-500">Manage your profile and account mode</p>
+                  <h3 className="text-base font-bold text-slate-900">Settings</h3>
+                  <p className="text-xs text-slate-500">Update your name and change password</p>
                 </div>
               </div>
               <button
@@ -434,49 +571,59 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                 </div>
               </div>
 
-              {/* Select Option: User or Station (Default User) */}
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                  Account Mode
-                </label>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <label
-                    className={`flex cursor-pointer flex-col rounded-xl border p-3 transition ${
-                      editRole === "CUSTOMER"
-                        ? "border-primary-500 bg-primary-50/50 ring-2 ring-primary-500/20"
-                        : "border-slate-200 bg-white hover:bg-slate-50"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="accountMode"
-                      value="CUSTOMER"
-                      checked={editRole === "CUSTOMER"}
-                      onChange={() => setEditRole("CUSTOMER")}
-                      className="sr-only"
-                    />
-                    <span className="text-xs font-bold text-slate-900">User</span>
-                    <span className="text-[11px] text-slate-500 mt-0.5">Default customer mode</span>
-                  </label>
+              {/* Password Change Section */}
+              <div className="border-t border-slate-100 pt-3 space-y-3">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Change Password</p>
+                <p className="text-[11px] text-slate-500">Leave blank if you do not want to change your password.</p>
 
-                  <label
-                    className={`flex cursor-pointer flex-col rounded-xl border p-3 transition ${
-                      editRole === "OPERATOR"
-                        ? "border-emerald-500 bg-emerald-50/50 ring-2 ring-emerald-500/20"
-                        : "border-slate-200 bg-white hover:bg-slate-50"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="accountMode"
-                      value="OPERATOR"
-                      checked={editRole === "OPERATOR"}
-                      onChange={() => setEditRole("OPERATOR")}
-                      className="sr-only"
-                    />
-                    <span className="text-xs font-bold text-slate-900">Station</span>
-                    <span className="text-[11px] text-slate-500 mt-0.5">Operator print station</span>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Current Password
                   </label>
+                  <div className="relative">
+                    <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Current password (if changing)"
+                      className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Min 6 chars"
+                        className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Confirm New
+                    </label>
+                    <div className="relative">
+                      <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter new"
+                        className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -489,7 +636,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
               {settingsSuccess && (
                 <div className="rounded-xl bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-700 border border-emerald-200 flex items-center gap-1.5">
                   <Check size={14} />
-                  <span>Profile settings saved successfully!</span>
+                  <span>Settings updated successfully!</span>
                 </div>
               )}
 

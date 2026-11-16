@@ -22,6 +22,13 @@ export interface CreatePrintJobRequest {
   files?: File[];
 }
 
+export interface PrintJobItemFile {
+  id: string;
+  original_filename: string;
+  file_size?: number;
+  mime_type?: string;
+}
+
 export interface PrintJob {
   id: string;
   user_id: string;
@@ -30,6 +37,7 @@ export interface PrintJob {
   status: PrintJobStatus;
   file_name?: string;
   file_names?: string[];
+  files?: PrintJobItemFile[];
   copies: number;
   color_mode: ColorMode;
   paper_size: PaperSize;

@@ -73,6 +73,7 @@ func SetupRouter(
 			// Users
 			protected.GET("/users/me", userHandler.Me)
 			protected.PATCH("/users/profile", userHandler.UpdateProfile)
+			protected.PATCH("/users/settings", userHandler.UpdateSettings)
 			protected.POST("/users/switch-mode", userHandler.SwitchMode)
 			protected.PATCH("/users/:id/role", middleware.RequireRole("ADMIN"), userHandler.UpdateRole)
 

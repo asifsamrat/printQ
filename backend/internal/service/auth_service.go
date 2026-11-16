@@ -330,6 +330,69 @@ func (s *AuthService) UpdateProfile(
 	}, nil
 }
 
+func (s *AuthService) UpdateSettings(
+	ctx context.Context,
+	userID string,
+	name string,
+	currentPassword string,
+	newPassword string,
+) (*model.AuthResponse, error) {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return nil, errors.New("name cannot be empty")
+	}
+
+	user, err := s.userRepo.FindByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	trimmedNewPassword := strings.TrimSpace(newPassword)
+	if trimmedNewPassword != "" {
+		if len(trimmedNewPassword) < 6 {
+			return nil, errors.New("new password must be at least 6 characters")
+		}
+
+		// If user already has a password hash, require current password verification
+		if user.PasswordHash != "" {
+			if currentPassword == "" {
+				return nil, errors.New("current password is required to set a new password")
+			}
+			err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(currentPassword))
+			if err != nil {
+				return nil, errors.New("current password does not match")
+			}
+		}
+
+		newHash, err := bcrypt.GenerateFromPassword([]byte(trimmedNewPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, errors.New("failed to hash password")
+		}
+
+		if err := s.userRepo.UpdatePassword(ctx, userID, string(newHash)); err != nil {
+			return nil, err
+		}
+	}
+
+	if user.Name != trimmedName {
+		if err := s.userRepo.UpdateProfile(ctx, userID, trimmedName, user.Role); err != nil {
+			return nil, err
+		}
+		user.Name = trimmedName
+	}
+
+	token, err := s.generateToken(user)
+	if err != nil {
+		return nil, err
+	}
+
+	user.PasswordHash = ""
+	return &model.AuthResponse{
+		User:        *user,
+		AccessToken: token,
+	}, nil
+}
+
 func (s *AuthService) SwitchRole(
 	ctx context.Context,
 	userID string,

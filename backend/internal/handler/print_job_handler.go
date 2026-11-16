@@ -4,7 +4,10 @@ import (
 	"errors"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -457,12 +460,32 @@ func (h *PrintJobHandler) DownloadFile(c *gin.Context) {
 		return
 	}
 
-	// Serve the file directly so it can be previewed in an iframe or image tag
+	// Verify file exists on disk
+	filePath := file.StoragePath
+	if _, err := os.Stat(filePath); os.IsNotExist(err) {
+		// Fallback check against backend/storage/uploads relative directory
+		fallbackPath := filepath.Join("storage", "uploads", file.StoredFilename)
+		if _, err2 := os.Stat(fallbackPath); err2 == nil {
+			filePath = fallbackPath
+		}
+	}
+
+	// Serve the file directly with appropriate headers
 	if file.MimeType != "" {
 		c.Header("Content-Type", file.MimeType)
+	} else {
+		ext := strings.ToLower(filepath.Ext(file.OriginalName))
+		switch ext {
+		case ".pdf":
+			c.Header("Content-Type", "application/pdf")
+		case ".jpg", ".jpeg":
+			c.Header("Content-Type", "image/jpeg")
+		case ".png":
+			c.Header("Content-Type", "image/png")
+		}
 	}
 	c.Header("Content-Disposition", "inline; filename=\""+file.OriginalName+"\"")
-	c.File(file.StoragePath)
+	c.File(filePath)
 }
 
 

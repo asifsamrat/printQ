@@ -32,6 +32,40 @@ type UpdateProfileRequest struct {
 	Role model.UserRole `json:"role" binding:"required"`
 }
 
+type UpdateSettingsRequest struct {
+	Name            string `json:"name" binding:"required"`
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+func (h *UserHandler) UpdateSettings(c *gin.Context) {
+	userIDValue, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	userID, ok := userIDValue.(string)
+	if !ok || userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+		return
+	}
+
+	var req UpdateSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
+		return
+	}
+
+	authResp, err := h.authService.UpdateSettings(c.Request.Context(), userID, req.Name, req.CurrentPassword, req.NewPassword)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, authResp)
+}
+
 func (h *UserHandler) UpdateProfile(c *gin.Context) {
 	userIDValue, exists := c.Get("user_id")
 	if !exists {

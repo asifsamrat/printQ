@@ -96,6 +96,26 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, name 
 	return nil
 }
 
+func (r *UserRepository) UpdatePassword(ctx context.Context, userID string, passwordHash string) error {
+	query := `
+		UPDATE users
+		SET password_hash = $1,
+		    updated_at = NOW()
+		WHERE id = $2
+	`
+
+	result, err := r.db.Exec(ctx, query, passwordHash, userID)
+	if err != nil {
+		return err
+	}
+
+	if result.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+
+	return nil
+}
+
 func (r *UserRepository) UpdateRole(ctx context.Context, userID string, role model.UserRole) error {
 	query := `
 		UPDATE users

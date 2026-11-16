@@ -38,6 +38,7 @@ type PrintJob struct {
 	SerialNumber *int           `json:"serial_number,omitempty"`
 	Status       PrintJobStatus `json:"status"`
 	FileName     *string        `json:"file_name,omitempty"`
+	FileNames    []string       `json:"file_names,omitempty"`
 	Files        []PrintJobFile `json:"files,omitempty"`
 
 	Copies      int       `json:"copies"`

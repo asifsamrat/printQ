@@ -10,21 +10,26 @@ export default function RegisterPage() {
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
+
+    if (password !== confirmPassword) {
+      setError("Passwords do not match. Please re-check.");
+      return;
+    }
+
     setSubmitting(true);
 
     try {
       await register({
         name,
-        email: email || undefined,
-        phone: phone || undefined,
+        email: email.trim(),
         password,
       });
 
@@ -68,9 +73,9 @@ export default function RegisterPage() {
         </p>
 
         {/* Google One-Click Sign Up */}
-        <div className="mb-6 flex flex-col items-center justify-center">
-          {import.meta.env.VITE_GOOGLE_CLIENT_ID &&
-          import.meta.env.VITE_GOOGLE_CLIENT_ID !== "your-actual-client-id.apps.googleusercontent.com" ? (
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID &&
+        import.meta.env.VITE_GOOGLE_CLIENT_ID !== "your-actual-client-id.apps.googleusercontent.com" && (
+          <div className="mb-6 flex flex-col items-center justify-center">
             <div className="w-full flex justify-center">
               <GoogleLogin
                 onSuccess={handleGoogleSuccess}
@@ -82,24 +87,17 @@ export default function RegisterPage() {
                 width="360"
               />
             </div>
-          ) : (
-            <div className="w-full rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800">
-              <p className="font-semibold">Google Client ID required:</p>
-              <p className="mt-1">
-                Add your <code>VITE_GOOGLE_CLIENT_ID</code> in <code>frontend/.env</code> to enable Google One-Click sign-up. You can also register manually below.
-              </p>
-            </div>
-          )}
 
-          <div className="relative mt-6 flex w-full items-center justify-center">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-200"></div>
-            </div>
-            <div className="relative bg-white px-3 text-xs uppercase text-slate-400">
-              Or register manually
+            <div className="relative mt-6 flex w-full items-center justify-center">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200"></div>
+              </div>
+              <div className="relative bg-white px-3 text-xs uppercase text-slate-400">
+                Or register manually
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <input
@@ -116,15 +114,8 @@ export default function RegisterPage() {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Gmail / Email (optional if phone provided)"
-            className="w-full rounded-lg border border-slate-300 px-4 py-3 outline-none focus:border-primary-500"
-          />
-
-          <input
-            type="tel"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="Phone (optional if email provided)"
+            required
+            placeholder="Email"
             className="w-full rounded-lg border border-slate-300 px-4 py-3 outline-none focus:border-primary-500"
           />
 
@@ -135,6 +126,16 @@ export default function RegisterPage() {
             required
             minLength={6}
             placeholder="Password (minimum 6 characters)"
+            className="w-full rounded-lg border border-slate-300 px-4 py-3 outline-none focus:border-primary-500"
+          />
+
+          <input
+            type="password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            required
+            minLength={6}
+            placeholder="Confirm password"
             className="w-full rounded-lg border border-slate-300 px-4 py-3 outline-none focus:border-primary-500"
           />
 

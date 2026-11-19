@@ -41,13 +41,8 @@ func (s *PrintJobService) CreateJobWithFiles(
 		return nil, errors.New("no files provided")
 	}
 
-	station, err := s.stationRepo.FindByID(ctx, req.StationID)
-	if err != nil {
+	if _, err := s.stationRepo.FindByID(ctx, req.StationID); err != nil {
 		return nil, errors.New("print station not found")
-	}
-
-	if !station.IsOpen {
-		return nil, errors.New("station is currently closed")
 	}
 
 	var files []*model.PrintJobFile
@@ -106,13 +101,8 @@ func (s *PrintJobService) CreateJob(
 	req *model.CreatePrintJobRequest,
 	fileHeader *multipart.FileHeader,
 ) (*model.PrintJob, error) {
-	station, err := s.stationRepo.FindByID(ctx, req.StationID)
-	if err != nil {
+	if _, err := s.stationRepo.FindByID(ctx, req.StationID); err != nil {
 		return nil, errors.New("print station not found")
-	}
-
-	if !station.IsOpen {
-		return nil, errors.New("station is currently closed")
 	}
 
 	storedName, fullPath, err := s.storage.SaveUploadedFile(fileHeader)
@@ -359,6 +349,50 @@ func (s *PrintJobService) GetWaitingList(
 	return s.queueRepo.GetWaitingList(ctx, stationID)
 }
 
+func (s *PrintJobService) RemoveWaitingEntry(
+	ctx context.Context,
+	waitingID string,
+) (*model.WaitingListEntry, *model.PrintJob, error) {
+	entry, job, err := s.queueRepo.RemoveWaitingEntry(ctx, waitingID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if s.hub != nil && job != nil {
+		if job.UserID != nil {
+			s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
+				Type:   model.EventQueueUpdated,
+				UserID: *job.UserID,
+				Data: map[string]any{
+					"job_id": job.ID,
+					"status": model.StatusCancelled,
+				},
+			})
+		}
+
+		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
+			Type:      model.EventWaitingListUpdate,
+			StationID: job.StationID,
+			Data: map[string]any{
+				"job_id":         job.ID,
+				"waiting_number": entry.WaitingNumber,
+				"status":         entry.Status,
+			},
+		})
+
+		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
+			Type:      model.EventQueueUpdated,
+			StationID: job.StationID,
+			Data: map[string]any{
+				"job_id": job.ID,
+				"status": job.Status,
+			},
+		})
+	}
+
+	return entry, job, nil
+}
+
 func (s *PrintJobService) GetTracking(
 	ctx context.Context,
 	jobID string,
@@ -391,6 +425,31 @@ func (s *PrintJobService) GetMyJobs(
 		offset = 0
 	}
 	return s.queueRepo.GetUserJobs(ctx, userID, limit, offset)
+}
+
+func (s *PrintJobService) ResendJob(
+	ctx context.Context,
+	jobID string,
+	userID string,
+) (*model.PrintJob, error) {
+	job, err := s.queueRepo.ResendJob(ctx, jobID, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.hub != nil {
+		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
+			Type:      model.EventQueueUpdated,
+			StationID: job.StationID,
+			Data: map[string]any{
+				"job_id":        job.ID,
+				"serial_number": job.SerialNumber,
+				"status":        job.Status,
+			},
+		})
+	}
+
+	return job, nil
 }
 
 func (s *PrintJobService) DeleteJob(

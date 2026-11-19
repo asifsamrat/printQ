@@ -211,7 +211,20 @@ export default function PrintJobDetailsPage() {
           </div>
 
           <div className="my-6 flex flex-col items-center justify-center rounded-xl bg-slate-50 p-6 text-center">
-            {isWaiting ? (
+            {job.station_is_open === false && job.status !== "COMPLETED" ? (
+              <div className="flex flex-col items-center justify-center py-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+                  <Clock size={14} className="animate-pulse" />
+                  Not delivered yet
+                </span>
+                <span className="mt-3 text-2xl font-black text-slate-800">
+                  Station is Offline
+                </span>
+                <p className="mt-2 text-xs text-slate-500 max-w-xs">
+                  Your document has been sent and will be placed in the live queue as soon as the station comes online.
+                </p>
+              </div>
+            ) : isWaiting ? (
               <>
                 <span className="text-xs font-semibold uppercase tracking-wider text-amber-600">
                   Waiting Number

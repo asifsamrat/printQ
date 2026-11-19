@@ -50,6 +50,10 @@ export async function markCustomerAbsent(jobId: string): Promise<WaitingListEntr
   return response.data.waiting_list;
 }
 
+export async function removeWaitingEntry(waitingId: string): Promise<void> {
+  await api.delete(`/waiting/${encodeURIComponent(waitingId)}`);
+}
+
 export interface StationSummaryResponse {
   total_printed: number;
   total_rejected: number;

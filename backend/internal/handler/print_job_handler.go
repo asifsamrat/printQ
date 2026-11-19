@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -179,7 +180,7 @@ func (h *PrintJobHandler) StartPrinting(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "job is not in CALLED status",
+				"error": "job is not in active queue status",
 			})
 			return
 		}
@@ -235,7 +236,7 @@ func (h *PrintJobHandler) OwnerAbsent(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "job is not in CALLED status",
+				"error": "job is not in active queue status",
 			})
 			return
 		}
@@ -304,6 +305,36 @@ func (h *PrintJobHandler) GetWaitingList(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"waiting_list": entries,
+	})
+}
+
+func (h *PrintJobHandler) RemoveWaiting(c *gin.Context) {
+	waitingID := c.Param("id")
+	if waitingID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "waiting id is required",
+		})
+		return
+	}
+
+	entry, job, err := h.service.RemoveWaitingEntry(c.Request.Context(), waitingID)
+	if err != nil {
+		if errors.Is(err, repository.ErrInvalidJobStatus) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "entry is not in waiting status",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":      "waiting entry removed successfully",
+		"waiting_list": entry,
+		"job":          job,
 	})
 }
 
@@ -402,6 +433,36 @@ func (h *PrintJobHandler) GetMyJobs(c *gin.Context) {
 	})
 }
 
+func (h *PrintJobHandler) Resend(c *gin.Context) {
+	jobID := c.Param("id")
+	if jobID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "job id is required"})
+		return
+	}
+
+	var userID string
+	if userIDValue, exists := c.Get("user_id"); exists {
+		if uid, ok := userIDValue.(string); ok {
+			userID = uid
+		}
+	}
+
+	newJob, err := h.service.ResendJob(c.Request.Context(), jobID, userID)
+	if err != nil {
+		if errors.Is(err, repository.ErrJobNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to resend job: %v", err)})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "job resent successfully",
+		"job":     newJob,
+	})
+}
+
 func (h *PrintJobHandler) Delete(c *gin.Context) {
 	jobID := c.Param("id")
 	if jobID == "" {
@@ -456,7 +517,8 @@ func (h *PrintJobHandler) DownloadFile(c *gin.Context) {
 
 	file, err := h.service.GetJobFile(c.Request.Context(), fileID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		fmt.Printf("[DownloadFile] GetJobFile error for fileID '%s': %v\n", fileID, err)
+		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("file not found: %v", err)})
 		return
 	}
 

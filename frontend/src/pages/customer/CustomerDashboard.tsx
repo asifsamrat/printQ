@@ -241,11 +241,6 @@ export default function CustomerDashboard() {
       return;
     }
 
-    if (!selectedStation.is_open) {
-      setUploadError("Selected station is currently closed.");
-      return;
-    }
-
     if (files.length === 0) {
       setUploadError("Please select at least one document to send.");
       return;

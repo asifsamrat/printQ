@@ -5,6 +5,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { signInWithPopup } from "firebase/auth";
+import { auth, googleProvider } from "../config/firebase";
 
 import api from "../api/axios";
 import { claimPrintJobs } from "../api/printJobApi";
@@ -20,6 +22,7 @@ interface AuthContextType {
   loading: boolean;
   login: (data: LoginRequest) => Promise<void>;
   loginWithGoogle: (credential: string) => Promise<void>;
+  signInWithGoogleFirebase: () => Promise<void>;
   register: (data: RegisterRequest) => Promise<void>;
   switchRole: (role: "CUSTOMER" | "OPERATOR" | "ADMIN") => Promise<void>;
   updateProfile: (data: { name: string; role: "CUSTOMER" | "OPERATOR" }) => Promise<void>;
@@ -91,6 +94,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await checkAndClaimGuestJobs();
   };
 
+  const signInWithGoogleFirebase = async () => {
+    const result = await signInWithPopup(auth, googleProvider);
+    const idToken = await result.user.getIdToken();
+    await loginWithGoogle(idToken);
+  };
+
   const register = async (data: RegisterRequest) => {
     await api.post("/auth/register", data);
   };
@@ -138,7 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, loginWithGoogle, register, switchRole, updateProfile, updateSettings, logout }}
+      value={{ user, loading, login, loginWithGoogle, signInWithGoogleFirebase, register, switchRole, updateProfile, updateSettings, logout }}
     >
       {children}
     </AuthContext.Provider>

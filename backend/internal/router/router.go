@@ -59,6 +59,7 @@ func SetupRouter(
 
 		// Print Jobs (Public / Guest upload & public tracking with optional auth)
 		api.POST("/print-jobs", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Create)
+		api.POST("/print-jobs/:id/resend", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Resend)
 		api.GET("/print-jobs/:id/tracking", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.GetTracking)
 		api.DELETE("/print-jobs/:id", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Delete)
 		api.GET("/print-jobs/files/:fileId", printJobHandler.DownloadFile)
@@ -101,6 +102,8 @@ func SetupRouter(
 				operatorQueue.POST("/stations/:id/queue/next", printJobHandler.CallNext)
 				operatorQueue.POST("/stations/:id/waiting/next", printJobHandler.CallNextWaiting)
 				operatorQueue.GET("/stations/:id/waiting", printJobHandler.GetWaitingList)
+				operatorQueue.DELETE("/waiting/:id", printJobHandler.RemoveWaiting)
+				operatorQueue.POST("/waiting/:id/cancel", printJobHandler.RemoveWaiting)
 
 				operatorQueue.POST("/print-jobs/:id/start", printJobHandler.StartPrinting)
 				operatorQueue.POST("/print-jobs/:id/complete", printJobHandler.Complete)

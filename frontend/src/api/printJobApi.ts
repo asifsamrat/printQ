@@ -78,6 +78,13 @@ export async function claimPrintJobs(jobIds: string[]): Promise<{ message: strin
   return response.data;
 }
 
+export async function resendPrintJob(jobId: string): Promise<{ message: string; job: PrintJob }> {
+  const response = await api.post<{ message: string; job: PrintJob }>(
+    `/print-jobs/${jobId}/resend`
+  );
+  return response.data;
+}
+
 export async function deletePrintJob(jobId: string): Promise<{ message: string }> {
   const response = await api.delete<{ message: string }>(`/print-jobs/${jobId}`);
   return response.data;

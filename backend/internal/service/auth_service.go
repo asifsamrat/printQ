@@ -167,11 +167,11 @@ func (s *AuthService) GoogleLogin(
 		return nil, errors.New("invalid google token claims")
 	}
 
-	// Verify audience matches configured Google Client ID if configured
+	// Verify audience matches configured Google Client ID or Firebase Project ID
 	if s.googleClientID != "" {
 		audMatched := false
 		for _, aud := range claims.Audience {
-			if aud == s.googleClientID {
+			if aud == s.googleClientID || aud == "printq-d29a6" {
 				audMatched = true
 				break
 			}

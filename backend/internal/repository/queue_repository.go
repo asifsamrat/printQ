@@ -292,6 +292,8 @@ func (r *QueueRepository) GetQueue(
 		SELECT
 			p.id,
 			p.user_id,
+			u.name AS user_name,
+			u.email AS user_email,
 			p.station_id,
 			p.serial_number,
 			p.status,
@@ -309,6 +311,7 @@ func (r *QueueRepository) GetQueue(
 			f.file_names,
 			COALESCE(f.files_json, '[]'::json)
 		FROM print_jobs p
+		LEFT JOIN users u ON u.id = p.user_id
 		LEFT JOIN LATERAL (
 			SELECT 
 				MIN(original_filename) AS original_filename,
@@ -346,6 +349,8 @@ func (r *QueueRepository) GetQueue(
 		if err := rows.Scan(
 			&job.ID,
 			&job.UserID,
+			&job.UserName,
+			&job.UserEmail,
 			&job.StationID,
 			&job.SerialNumber,
 			&job.Status,
@@ -526,10 +531,10 @@ func (r *QueueRepository) StartPrinting(
 		UPDATE print_jobs
 		SET
 			status = 'PRINTING',
-			started_at = NOW(),
+			started_at = COALESCE(started_at, NOW()),
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status IN ('QUEUED', 'CALLED')
+		  AND status IN ('QUEUED', 'CALLED', 'PRINTING', 'OWNER_ABSENT')
 		RETURNING
 			id,
 			user_id,
@@ -597,7 +602,7 @@ func (r *QueueRepository) CompleteJob(
 			completed_at = NOW(),
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status = 'PRINTING'
+		  AND status IN ('PRINTING', 'CALLED', 'OWNER_ABSENT')
 		RETURNING
 			id,
 			user_id,
@@ -701,7 +706,7 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 			status = 'OWNER_ABSENT',
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status IN ('QUEUED', 'CALLED')
+		  AND status IN ('QUEUED', 'CALLED', 'PRINTING')
 		RETURNING
 			id,
 			user_id,
@@ -804,6 +809,13 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 			status
 		)
 		VALUES ($1, $2, 'WAITING')
+		ON CONFLICT (print_job_id) DO UPDATE
+		SET
+			waiting_number = EXCLUDED.waiting_number,
+			status = 'WAITING',
+			created_at = NOW(),
+			called_at = NULL,
+			completed_at = NULL
 		RETURNING
 			id,
 			print_job_id,
@@ -1027,10 +1039,41 @@ func (r *QueueRepository) GetWaitingList(
 			w.status,
 			w.created_at,
 			w.called_at,
-			w.completed_at
+			w.completed_at,
+			p.serial_number,
+			p.copies,
+			p.color_mode,
+			p.paper_size,
+			p.double_sided,
+			p.status,
+			u.name,
+			u.email,
+			f.original_filename,
+			f.file_names,
+			COALESCE(f.files_json, '[]'::json)
 		FROM waiting_list w
 		INNER JOIN print_jobs p
 			ON p.id = w.print_job_id
+		LEFT JOIN users u
+			ON u.id = p.user_id
+		LEFT JOIN LATERAL (
+			SELECT 
+				MIN(original_filename) AS original_filename,
+				COALESCE(array_agg(original_filename ORDER BY created_at ASC), ARRAY[]::text[]) AS file_names,
+				json_agg(
+					json_build_object(
+						'id', id,
+						'print_job_id', print_job_id,
+						'original_filename', original_filename,
+						'stored_filename', stored_filename,
+						'file_size', file_size,
+						'mime_type', mime_type,
+						'created_at', created_at
+					) ORDER BY created_at ASC
+				) AS files_json
+			FROM print_job_files
+			WHERE print_job_id = p.id
+		) f ON true
 		WHERE p.station_id = $1
 		  AND w.status = 'WAITING'
 		ORDER BY w.waiting_number ASC
@@ -1045,6 +1088,8 @@ func (r *QueueRepository) GetWaitingList(
 	entries := make([]model.WaitingListEntry, 0)
 	for rows.Next() {
 		var entry model.WaitingListEntry
+		var fileNames []string
+		var filesJSON []byte
 		if err := rows.Scan(
 			&entry.ID,
 			&entry.PrintJobID,
@@ -1053,13 +1098,126 @@ func (r *QueueRepository) GetWaitingList(
 			&entry.CreatedAt,
 			&entry.CalledAt,
 			&entry.CompletedAt,
+			&entry.SerialNumber,
+			&entry.Copies,
+			&entry.ColorMode,
+			&entry.PaperSize,
+			&entry.DoubleSided,
+			&entry.JobStatus,
+			&entry.UserName,
+			&entry.UserEmail,
+			&entry.FileName,
+			&fileNames,
+			&filesJSON,
 		); err != nil {
 			return nil, err
+		}
+		entry.FileNames = fileNames
+		if len(filesJSON) > 0 {
+			_ = json.Unmarshal(filesJSON, &entry.Files)
 		}
 		entries = append(entries, entry)
 	}
 
 	return entries, nil
+}
+
+func (r *QueueRepository) RemoveWaitingEntry(
+	ctx context.Context,
+	waitingID string,
+) (*model.WaitingListEntry, *model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var entry model.WaitingListEntry
+	var job model.PrintJob
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE waiting_list
+		SET
+			status = 'CANCELLED'
+		WHERE (id = $1 OR print_job_id = $1)
+		  AND status = 'WAITING'
+		RETURNING
+			id,
+			print_job_id,
+			waiting_number,
+			status,
+			created_at,
+			called_at,
+			completed_at
+		`,
+		waitingID,
+	).Scan(
+		&entry.ID,
+		&entry.PrintJobID,
+		&entry.WaitingNumber,
+		&entry.Status,
+		&entry.CreatedAt,
+		&entry.CalledAt,
+		&entry.CompletedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrInvalidJobStatus
+		}
+		return nil, nil, err
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE print_jobs
+		SET
+			status = 'CANCELLED',
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status
+		`,
+		entry.PrintJobID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+	)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, err
+	}
+
+	if job.UserID != nil {
+		_ = insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"JOB_CANCELLED",
+			"Print job removed",
+			"Your print job has been removed from the waiting list.",
+			map[string]any{
+				"job_id":         job.ID,
+				"waiting_number": entry.WaitingNumber,
+			},
+		)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	return &entry, &job, nil
 }
 
 func (r *QueueRepository) GetTrackingByID(
@@ -1072,6 +1230,7 @@ func (r *QueueRepository) GetTrackingByID(
 			p.id,
 			p.station_id,
 			s.name AS station_name,
+			s.is_open AS station_is_open,
 			f.original_filename,
 			f.file_names,
 			f.files_json,
@@ -1088,11 +1247,11 @@ func (r *QueueRepository) GetTrackingByID(
 			p.started_at,
 			p.completed_at,
 			CASE
-				WHEN p.status = 'QUEUED' THEN (
+				WHEN p.status IN ('QUEUED', 'CALLED', 'PRINTING') THEN (
 					SELECT COUNT(*)
 					FROM print_jobs q
 					WHERE q.station_id = p.station_id
-					  AND q.status = 'QUEUED'
+					  AND q.status IN ('QUEUED', 'CALLED', 'PRINTING')
 					  AND q.serial_number < p.serial_number
 				) + 1
 				ELSE NULL
@@ -1157,6 +1316,7 @@ func (r *QueueRepository) GetUserJobs(
 			p.id,
 			p.station_id,
 			s.name AS station_name,
+			s.is_open AS station_is_open,
 			f.original_filename,
 			f.file_names,
 			f.files_json,
@@ -1173,11 +1333,11 @@ func (r *QueueRepository) GetUserJobs(
 			p.started_at,
 			p.completed_at,
 			CASE
-				WHEN p.status = 'QUEUED' THEN (
+				WHEN p.status IN ('QUEUED', 'CALLED', 'PRINTING') THEN (
 					SELECT COUNT(*)
 					FROM print_jobs q
 					WHERE q.station_id = p.station_id
-					  AND q.status = 'QUEUED'
+					  AND q.status IN ('QUEUED', 'CALLED', 'PRINTING')
 					  AND q.serial_number < p.serial_number
 				) + 1
 				ELSE NULL
@@ -1348,6 +1508,7 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 			p.id,
 			p.station_id,
 			s.name AS station_name,
+			s.is_open AS station_is_open,
 			f.original_filename,
 			f.file_names,
 			f.files_json,
@@ -1364,11 +1525,11 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 			p.started_at,
 			p.completed_at,
 			CASE
-				WHEN p.status = 'QUEUED' THEN (
+				WHEN p.status IN ('QUEUED', 'CALLED', 'PRINTING') THEN (
 					SELECT COUNT(*)
 					FROM print_jobs q
 					WHERE q.station_id = p.station_id
-					  AND q.status = 'QUEUED'
+					  AND q.status IN ('QUEUED', 'CALLED', 'PRINTING')
 					  AND q.serial_number < p.serial_number
 				) + 1
 				ELSE NULL
@@ -1437,6 +1598,7 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		&job.ID,
 		&job.StationID,
 		&job.StationName,
+		&job.StationIsOpen,
 		&originalFilename,
 		&fileNames,
 		&filesJSON,
@@ -1516,9 +1678,10 @@ func (r *QueueRepository) GetJobFileByID(
 			file_size,
 			created_at
 		FROM print_job_files
-		WHERE id = $1
+		WHERE id::text = $1
 		   OR stored_filename = $1
-		   OR print_job_id = $1
+		   OR stored_filename LIKE $1 || '.%'
+		   OR print_job_id::text = $1
 		LIMIT 1
 	`
 	var file model.PrintJobFile
@@ -1548,7 +1711,7 @@ func (r *QueueRepository) GetJobFileByID(
 			COALESCE(p.file_size, 0),
 			p.created_at
 		FROM print_jobs p
-		WHERE p.id = $1
+		WHERE p.id::text = $1
 		LIMIT 1
 	`
 	errJob := r.db.QueryRow(ctx, queryJob, fileID).Scan(
@@ -1638,4 +1801,194 @@ func insertNotificationTx(
 	)
 
 	return err
+}
+
+func (r *QueueRepository) ResendJob(
+	ctx context.Context,
+	jobID string,
+	userID string,
+) (*model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	// Fetch original job
+	var origJob model.PrintJob
+	var origUserID *string
+	queryOrig := `
+		SELECT
+			id,
+			user_id,
+			station_id,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages
+		FROM print_jobs
+		WHERE id = $1
+	`
+	err = tx.QueryRow(ctx, queryOrig, jobID).Scan(
+		&origJob.ID,
+		&origUserID,
+		&origJob.StationID,
+		&origJob.Copies,
+		&origJob.ColorMode,
+		&origJob.PaperSize,
+		&origJob.DoubleSided,
+		&origJob.TotalPages,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrJobNotFound
+		}
+		return nil, err
+	}
+
+	// Fetch existing files
+	queryFiles := `
+		SELECT
+			original_filename,
+			stored_filename,
+			storage_path,
+			mime_type,
+			file_size
+		FROM print_job_files
+		WHERE print_job_id = $1
+		ORDER BY created_at ASC
+	`
+	rows, err := tx.Query(ctx, queryFiles, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var files []model.PrintJobFile
+	for rows.Next() {
+		var f model.PrintJobFile
+		if err := rows.Scan(
+			&f.OriginalName,
+			&f.StoredFilename,
+			&f.StoragePath,
+			&f.MimeType,
+			&f.FileSize,
+		); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	rows.Close()
+
+	// Assign effective user
+	effectiveUserID := origUserID
+	if userID != "" {
+		effectiveUserID = &userID
+	}
+
+	// Calculate next serial number for this station
+	var nextSerial int
+	err = tx.QueryRow(
+		ctx,
+		`
+		SELECT COALESCE(MAX(serial_number), 0) + 1
+		FROM print_jobs
+		WHERE station_id = $1
+		`,
+		origJob.StationID,
+	).Scan(&nextSerial)
+	if err != nil {
+		return nil, err
+	}
+
+	newJob := model.PrintJob{
+		UserID:       effectiveUserID,
+		StationID:    origJob.StationID,
+		SerialNumber: &nextSerial,
+		Status:       model.StatusQueued,
+		Copies:       origJob.Copies,
+		ColorMode:    origJob.ColorMode,
+		PaperSize:    origJob.PaperSize,
+		DoubleSided:  origJob.DoubleSided,
+		TotalPages:   origJob.TotalPages,
+	}
+
+	err = tx.QueryRow(
+		ctx,
+		`
+		INSERT INTO print_jobs (
+			user_id,
+			station_id,
+			serial_number,
+			status,
+			copies,
+			color_mode,
+			paper_size,
+			double_sided,
+			total_pages
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, created_at, updated_at
+		`,
+		newJob.UserID,
+		newJob.StationID,
+		newJob.SerialNumber,
+		newJob.Status,
+		newJob.Copies,
+		newJob.ColorMode,
+		newJob.PaperSize,
+		newJob.DoubleSided,
+		newJob.TotalPages,
+	).Scan(
+		&newJob.ID,
+		&newJob.CreatedAt,
+		&newJob.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var insertedFiles []model.PrintJobFile
+	for _, f := range files {
+		var fileID string
+		err = tx.QueryRow(
+			ctx,
+			`
+			INSERT INTO print_job_files (
+				print_job_id,
+				original_filename,
+				stored_filename,
+				storage_path,
+				mime_type,
+				file_size
+			)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id
+			`,
+			newJob.ID,
+			f.OriginalName,
+			f.StoredFilename,
+			f.StoragePath,
+			f.MimeType,
+			f.FileSize,
+		).Scan(&fileID)
+		if err != nil {
+			return nil, err
+		}
+		f.ID = fileID
+		f.PrintJobID = newJob.ID
+		insertedFiles = append(insertedFiles, f)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	if len(insertedFiles) > 0 {
+		newJob.FileName = &insertedFiles[0].OriginalName
+		newJob.Files = insertedFiles
+	}
+
+	return &newJob, nil
 }

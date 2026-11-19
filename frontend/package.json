@@ -12,7 +12,10 @@
   "dependencies": {
     "@react-oauth/google": "^0.13.5",
     "axios": "^1.21.1",
+    "firebase": "^13.4.0",
     "lucide-react": "^1.72.0",
+    "pdfjs-dist": "^3.11.174",
+    "print-js": "^1.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5"

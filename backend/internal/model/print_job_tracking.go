@@ -13,6 +13,7 @@ type PrintJobTrackingResponse struct {
 	ID            string                 `json:"id"`
 	StationID     string                 `json:"station_id"`
 	StationName   string                 `json:"station_name"`
+	StationIsOpen bool                   `json:"station_is_open"`
 	FileName      *string                `json:"file_name,omitempty"`
 	FileNames     []string               `json:"file_names,omitempty"`
 	Files         []PrintJobTrackingFile `json:"files,omitempty"`

@@ -19,5 +19,18 @@ type WaitingListEntry struct {
 	CreatedAt     time.Time         `json:"created_at"`
 	CalledAt      *time.Time        `json:"called_at,omitempty"`
 	CompletedAt   *time.Time        `json:"completed_at,omitempty"`
+
+	// Enriched fields from PrintJob, User, and Files
+	SerialNumber *int           `json:"serial_number,omitempty"`
+	Copies       int            `json:"copies,omitempty"`
+	ColorMode    ColorMode      `json:"color_mode,omitempty"`
+	PaperSize    PaperSize      `json:"paper_size,omitempty"`
+	DoubleSided  bool           `json:"double_sided,omitempty"`
+	JobStatus    PrintJobStatus `json:"job_status,omitempty"`
+	UserName     *string        `json:"user_name,omitempty"`
+	UserEmail    *string        `json:"user_email,omitempty"`
+	FileName     *string        `json:"file_name,omitempty"`
+	FileNames    []string       `json:"file_names,omitempty"`
+	Files        []PrintJobFile `json:"files,omitempty"`
 }
 

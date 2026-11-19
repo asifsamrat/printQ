@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Printer,
@@ -21,11 +21,13 @@ import {
   Menu,
   X,
   Mail,
-  Lock,
   Check,
+  Search,
+  Trash2,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
+import { printDocumentDirectly } from "../../utils/directPrinter";
 import {
   getAssignedStations,
   getStationQueue,
@@ -35,6 +37,7 @@ import {
   startPrintingJob,
   completePrintingJob,
   markCustomerAbsent,
+  removeWaitingEntry,
   type StationSummaryResponse,
 } from "../../api/operatorApi";
 import { updateStation } from "../../api/stationApi";
@@ -55,6 +58,32 @@ export default function OperatorDashboardPage() {
   const [station, setStation] = useState<OperatorStation | null>(null);
   const [queue, setQueue] = useState<PrintJob[]>([]);
   const [waitingList, setWaitingList] = useState<WaitingListEntry[]>([]);
+  const [searchIdQuery, setSearchIdQuery] = useState("");
+  const [searchWaitingIdQuery, setSearchWaitingIdQuery] = useState("");
+
+  const filteredQueue = useMemo(() => {
+    const normalized = searchIdQuery.trim().replace(/^#/, "");
+    if (!normalized) return queue;
+    return queue.filter((job, idx) => {
+      const idStr = String(job.serial_number ?? idx + 1);
+      return idStr.includes(normalized);
+    });
+  }, [queue, searchIdQuery]);
+
+  const filteredWaitingList = useMemo(() => {
+    const normalized = searchWaitingIdQuery.trim().replace(/^#/, "");
+    if (!normalized) return waitingList;
+    return waitingList.filter((entry, idx) => {
+      const prevIdStr = String(entry.serial_number ?? "");
+      const slStr = String(idx + 1);
+      const waitingNumStr = String(entry.waiting_number ?? "");
+      return (
+        prevIdStr.includes(normalized) ||
+        slStr === normalized ||
+        waitingNumStr.includes(normalized)
+      );
+    });
+  }, [waitingList, searchWaitingIdQuery]);
 
   // Real overall summary metrics fetched from database
   const [summaryData, setSummaryData] = useState<StationSummaryResponse | null>(null);
@@ -62,11 +91,8 @@ export default function OperatorDashboardPage() {
   // Station state
   const [stationIsOpen, setStationIsOpen] = useState(false);
 
-  // Account Settings state (Name & Password)
+  // Account Settings state (Name)
   const [accountName, setAccountName] = useState("");
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountSuccess, setAccountSuccess] = useState("");
   const [accountError, setAccountError] = useState("");
@@ -90,30 +116,14 @@ export default function OperatorDashboardPage() {
       return;
     }
 
-    if (newPassword || confirmPassword) {
-      if (newPassword.length < 6) {
-        setAccountError("New password must be at least 6 characters");
-        return;
-      }
-      if (newPassword !== confirmPassword) {
-        setAccountError("New password and confirm password do not match");
-        return;
-      }
-    }
-
     try {
       setAccountLoading(true);
       setAccountError("");
       setAccountSuccess("");
       await updateSettings({
         name: accountName.trim(),
-        current_password: currentPassword || undefined,
-        new_password: newPassword || undefined,
       });
-      setAccountSuccess("Account credentials updated successfully!");
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
+      setAccountSuccess("Account updated successfully!");
       setTimeout(() => setAccountSuccess(""), 4000);
     } catch (err: any) {
       console.error("Failed to update account settings:", err);
@@ -239,8 +249,25 @@ export default function OperatorDashboardPage() {
     }
   };
 
-  // Open file in local print mode
-  const handlePrintJob = async (job: PrintJob) => {
+  // Helper to get file stream URL
+  const getFileUrl = (job: PrintJob, fileId?: string) => {
+    const targetFileId = fileId
+      ? fileId
+      : (job.files && job.files.length > 0 && job.files[0].id)
+        ? job.files[0].id
+        : job.id;
+    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+    return `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
+  };
+
+  // Preview file in new tab
+  const handlePreviewFile = (job: PrintJob, fileId?: string) => {
+    const fileUrl = getFileUrl(job, fileId);
+    window.open(fileUrl, "_blank");
+  };
+
+  // Open file in local print mode (Ctrl + P print dialogue)
+  const handlePrintJob = async (job: PrintJob, fileId?: string) => {
     if (!station) return;
     try {
       setActionLoading(true);
@@ -250,36 +277,14 @@ export default function OperatorDashboardPage() {
       await startPrintingJob(job.id);
       await loadStationData(station.id);
 
-      // 2. Resolve document file target id
-      const targetFileId = (job.files && job.files.length > 0 && job.files[0].id) 
-        ? job.files[0].id 
-        : job.id;
+      // 2. Resolve document URL
+      const fileUrl = getFileUrl(job, fileId);
 
-      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
-      const fileUrl = `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
-
-      // 3. Open the actual document file in a new tab for direct printing
-      const printWin = window.open(fileUrl, "_blank");
-      if (printWin) {
-        printWin.focus();
-        // Trigger browser's native print dialogue once loaded
-        printWin.addEventListener("load", () => {
-          setTimeout(() => {
-            try {
-              printWin.print();
-            } catch (e) {
-              console.error("Print dialog trigger:", e);
-            }
-          }, 300);
-        });
-      }
+      // 3. Trigger native local printer dialogue (Ctrl + P) directly without opening a new tab
+      await printDocumentDirectly(fileUrl);
     } catch (err: any) {
       console.error("Failed to start printing:", err);
-      const targetFileId = (job.files && job.files.length > 0 && job.files[0].id) 
-        ? job.files[0].id 
-        : job.id;
-      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
-      window.open(`${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`, "_blank");
+      setError("Failed to open print dialogue: " + (err?.message || ""));
     } finally {
       setActionLoading(false);
     }
@@ -296,6 +301,59 @@ export default function OperatorDashboardPage() {
     } catch (err: any) {
       console.error("Failed to complete job:", err);
       setError(err?.response?.data?.error || "Failed to mark job as complete.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Preview waiting job file
+  const handlePreviewWaitingFile = (entry: WaitingListEntry, fileId?: string) => {
+    const targetFileId = fileId
+      ? fileId
+      : entry.files && entry.files.length > 0 && entry.files[0].id
+        ? entry.files[0].id
+        : entry.print_job_id;
+    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+    window.open(`${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`, "_blank");
+  };
+
+  // Print waiting job file
+  const handlePrintWaitingJob = async (entry: WaitingListEntry, fileId?: string) => {
+    if (!station) return;
+    try {
+      setActionLoading(true);
+      setError("");
+      await startPrintingJob(entry.print_job_id);
+      await loadStationData(station.id);
+
+      const targetFileId = fileId
+        ? fileId
+        : entry.files && entry.files.length > 0 && entry.files[0].id
+          ? entry.files[0].id
+          : entry.print_job_id;
+      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
+      const fileUrl = `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
+
+      await printDocumentDirectly(fileUrl);
+    } catch (err: any) {
+      console.error("Failed to start printing waiting job:", err);
+      setError("Failed to open print dialogue: " + (err?.message || ""));
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Remove waiting list entry
+  const handleRemoveWaitingEntry = async (waitingId: string) => {
+    if (!station) return;
+    try {
+      setActionLoading(true);
+      setError("");
+      await removeWaitingEntry(waitingId);
+      await loadStationData(station.id);
+    } catch (err: any) {
+      console.error("Failed to remove waiting entry:", err);
+      setError(err?.response?.data?.error || "Failed to remove entry from waiting list.");
     } finally {
       setActionLoading(false);
     }
@@ -351,25 +409,8 @@ export default function OperatorDashboardPage() {
             </span>
           </div>
 
-          {/* Right Header Controls: Open/Close status & Profile Menu / Mobile Burger */}
+          {/* Right Header Controls: Profile Menu / Mobile Burger */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {station && (
-              <button
-                type="button"
-                onClick={handleToggleOpenStatus}
-                disabled={actionLoading}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 sm:px-3 sm:py-1.5 text-xs font-bold transition shadow-sm ${stationIsOpen
-                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
-                  : "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
-                  }`}
-                title="Toggle Station Online / Offline"
-              >
-                <Power size={13} />
-                <span className="hidden xs:inline">{stationIsOpen ? "Station Open" : "Station Closed"}</span>
-                <span className="xs:hidden">{stationIsOpen ? "Open" : "Closed"}</span>
-              </button>
-            )}
-
             {/* DESKTOP Profile Avatar & Dropdown (hidden on mobile, handled via Burger menu) */}
             <div className="relative hidden md:block">
               <button
@@ -384,8 +425,8 @@ export default function OperatorDashboardPage() {
                   <p className="text-xs font-bold text-slate-900 leading-tight">
                     {user?.name || "Station"}
                   </p>
-                  <p className="text-[11px] text-slate-500 capitalize leading-tight">
-                    {station?.name || "Printer Station"}
+                  <p className="text-[11px] text-slate-500 lowercase leading-tight truncate max-w-[140px]">
+                    {user?.email || station?.name || "Printer Station"}
                   </p>
                 </div>
                 <ChevronDown size={14} className="text-slate-400" />
@@ -480,7 +521,7 @@ export default function OperatorDashboardPage() {
                           {user?.name || "Station"}
                         </p>
                         <p className="truncate text-xs text-slate-500">
-                          {station?.name || user?.email}
+                          {user?.email || station?.name}
                         </p>
                       </div>
                     </div>
@@ -493,11 +534,10 @@ export default function OperatorDashboardPage() {
                           setActiveTab("queue");
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                          activeTab === "queue"
-                            ? "bg-primary-50 text-primary-700"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${activeTab === "queue"
+                          ? "bg-primary-50 text-primary-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                          }`}
                       >
                         <div className="flex items-center gap-2.5">
                           <ListOrdered size={16} className="text-primary-600" />
@@ -514,11 +554,10 @@ export default function OperatorDashboardPage() {
                           setActiveTab("waiting");
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                          activeTab === "waiting"
-                            ? "bg-primary-50 text-primary-700"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${activeTab === "waiting"
+                          ? "bg-primary-50 text-primary-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                          }`}
                       >
                         <div className="flex items-center gap-2.5">
                           <Clock size={16} className="text-amber-600" />
@@ -535,11 +574,10 @@ export default function OperatorDashboardPage() {
                           setActiveTab("summary");
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                          activeTab === "summary"
-                            ? "bg-primary-50 text-primary-700"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${activeTab === "summary"
+                          ? "bg-primary-50 text-primary-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                          }`}
                       >
                         <BarChart3 size={16} className="text-blue-600" />
                         <span>Overall Summary</span>
@@ -551,11 +589,10 @@ export default function OperatorDashboardPage() {
                           setActiveTab("settings");
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                          activeTab === "settings"
-                            ? "bg-primary-50 text-primary-700"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${activeTab === "settings"
+                          ? "bg-primary-50 text-primary-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                          }`}
                       >
                         <Settings size={16} className="text-slate-600" />
                         <span>Settings</span>
@@ -567,11 +604,10 @@ export default function OperatorDashboardPage() {
                           setActiveTab("profile");
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${
-                          activeTab === "profile"
-                            ? "bg-primary-50 text-primary-700"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold transition ${activeTab === "profile"
+                          ? "bg-primary-50 text-primary-700"
+                          : "text-slate-700 hover:bg-slate-50"
+                          }`}
                       >
                         <User size={16} className="text-slate-600" />
                         <span>Profile</span>
@@ -715,10 +751,30 @@ export default function OperatorDashboardPage() {
           {!loading && activeTab === "queue" && (
             <div className="space-y-5">
               <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 sm:pb-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 sm:pb-4 gap-3">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Current Queue Documents</h2>
-                    <p className="text-xs text-slate-500">Live list of customer documents waiting to print</p>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Current Queue</h2>
+                  </div>
+
+                  {/* Search Bar using IDs */}
+                  <div className="relative w-full sm:w-64">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchIdQuery}
+                      onChange={(e) => setSearchIdQuery(e.target.value)}
+                      placeholder="Search by ID (e.g. 5 or #5)..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-100 transition"
+                    />
+                    {searchIdQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchIdQuery("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -729,96 +785,184 @@ export default function OperatorDashboardPage() {
                       <p className="font-semibold text-slate-700">No documents in current queue</p>
                       <p className="text-slate-400 mt-0.5">When customers submit print jobs, they will appear here</p>
                     </div>
+                  ) : filteredQueue.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
+                      <Search size={28} className="mx-auto text-slate-300 mb-2" />
+                      <p className="font-semibold text-slate-700">No matching IDs found</p>
+                      <p className="text-slate-400 mt-0.5">No document matches ID #{searchIdQuery.trim().replace(/^#/, "")}</p>
+                    </div>
                   ) : (
-                    queue.map((job, idx) => {
+                    filteredQueue.map((job, idx) => {
                       const fileNamesList =
                         job.file_names && job.file_names.length > 0
                           ? job.file_names
                           : job.file_name
-                          ? [job.file_name]
-                          : [`Job #${job.serial_number ?? idx + 1}`];
+                            ? [job.file_name]
+                            : [`Job #${job.serial_number ?? idx + 1}`];
+
+                      const hasSearch = !!searchIdQuery.trim();
+                      const isFirst = idx === 0 && !hasSearch;
+                      const isSecond = idx === 1 && !hasSearch;
+
+                      // Only show action buttons (Wait, Print, Done) if this is the first job (Call Now) or if an active search query is entered
+                      const showActionButtons = isFirst || hasSearch;
+
+                      const receiveTimeFormatted = job.created_at
+                        ? new Date(job.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                        : "";
+
                       return (
-                        <div
-                          key={job.id}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-primary-300 hover:shadow-sm"
-                        >
-                          <div className="flex items-start gap-3 min-w-0">
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-xs font-bold text-primary-700">
-                              {idx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="space-y-1">
-                                {fileNamesList.map((fName, fIdx) => (
-                                  <p key={fIdx} className="truncate text-sm font-bold text-slate-900" title={fName}>
-                                    {fName}
-                                  </p>
-                                ))}
-                              </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
-                                <span>{job.copies} {job.copies === 1 ? "copy" : "copies"}</span>
-                                <span>•</span>
-                                <span>{job.paper_size}</span>
-                                <span>•</span>
-                                <span>{job.color_mode}</span>
-                                <span>•</span>
-                                <span>{job.double_sided ? "Double-sided" : "Single-sided"}</span>
-                              </div>
+                        <div key={job.id} className={`space-y-2.5 ${isSecond ? "pt-5 sm:pt-6" : ""}`}>
+                          {/* Section Title (Non-clickable): "Call Now" above first user, "Call Next" ONLY above second user */}
+                          {isFirst && (
+                            <div className="flex items-center gap-2">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                Call Now
+                              </h3>
                             </div>
-                          </div>
+                          )}
 
-                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                            <div className="text-left sm:text-right">
-                              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                Serial
-                              </div>
-                              <div className="text-lg font-black text-primary-600">
-                                #{job.serial_number ?? "—"}
-                              </div>
+                          {isSecond && (
+                            <div className="flex items-center gap-2">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                Call Next
+                              </h3>
                             </div>
+                          )}
 
-                            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200">
-                              {job.status}
-                            </span>
-
-                            {/* Action Buttons: Wait button and Print button */}
-                            <div className="flex items-center gap-1.5 ml-1">
-                              {/* Wait Button */}
-                              <button
-                                type="button"
-                                onClick={() => handleWaitJob(job.id)}
-                                disabled={actionLoading || job.status === "COMPLETED"}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-700 shadow-xs hover:bg-amber-100 disabled:opacity-50 transition"
-                                title="Move customer to waiting list"
-                              >
-                                <Clock size={13} />
-                                <span>Wait</span>
-                              </button>
-
-                              {/* Print Button */}
-                              <button
-                                type="button"
-                                onClick={() => handlePrintJob(job)}
-                                disabled={actionLoading || job.status === "COMPLETED"}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition"
-                                title="Send to printer and open print dialog"
-                              >
-                                <Printer size={13} />
-                                <span>Print</span>
-                              </button>
-
-                              {/* Complete Button if in PRINTING status */}
-                              {job.status === "PRINTING" && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleCompleteJob(job.id)}
-                                  disabled={actionLoading}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-primary-700 disabled:opacity-50 transition"
-                                  title="Mark as completed"
-                                >
-                                  <Check size={13} />
-                                  <span>Done</span>
-                                </button>
+                          <div
+                            className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-primary-300 hover:shadow-sm"
+                          >
+                            {/* Top Row: Sender Name (Left) & Receive Time (Right) */}
+                            <div className="flex items-center justify-between gap-3">
+                              {(job.user_name || job.user_email) ? (
+                                <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
+                                  <User size={14} className="shrink-0 text-primary-600" />
+                                  <span className="truncate">{job.user_name || job.user_email}</span>
+                                </div>
+                              ) : (
+                                <div />
                               )}
+
+                              {receiveTimeFormatted && (
+                                <div
+                                  className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 shrink-0"
+                                  title={`Received at ${new Date(job.created_at).toLocaleString()}`}
+                                >
+                                  <Clock size={12} className="text-slate-400" />
+                                  <span>{receiveTimeFormatted}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row items-start gap-4">
+                              {/* Left Side: SL and ID side by side */}
+                              <div className="flex items-center justify-center gap-3 shrink-0 self-start pt-1">
+                                {/* Live Current Serial (SL) */}
+                                <div className="flex flex-col items-center justify-center">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    SL
+                                  </span>
+                                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-100 text-xs font-bold text-primary-700">
+                                    {idx + 1}
+                                  </span>
+                                </div>
+
+                                {/* Overall Day ID */}
+                                <div className="flex flex-col items-center justify-center border-l border-slate-200 pl-3">
+                                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    ID
+                                  </span>
+                                  <span className="text-sm font-black text-slate-800">
+                                    #{job.serial_number ?? idx + 1}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Right Side: Files with buttons, then Print Configuration below */}
+                              <div className="flex-1 min-w-0 sm:border-l sm:border-slate-200 sm:pl-4 space-y-3 w-full">
+                                {/* List of Files with individual Wait, Print, Done action buttons */}
+                                <div className="divide-y divide-slate-100">
+                                  {fileNamesList.map((fName, fIdx) => {
+                                    const matchedFile = job.files?.find((f) => f.original_filename === fName) || job.files?.[fIdx];
+                                    const fileId = matchedFile?.id;
+
+                                    return (
+                                      <div
+                                        key={fIdx}
+                                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2 first:pt-0 last:pb-0"
+                                      >
+                                        {/* File Name (clickable to preview) */}
+                                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePreviewFile(job, fileId)}
+                                            className="truncate text-left text-sm font-bold text-slate-900 transition hover:text-primary-600 hover:underline"
+                                            title="Click to preview file"
+                                          >
+                                            {fName}
+                                          </button>
+                                        </div>
+
+                                        {/* Individual Action Buttons: Wait, Print, Done (Only shown for first user under "Call Now" or during ID search) */}
+                                        {showActionButtons && (
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {/* Wait Button */}
+                                            <button
+                                              type="button"
+                                              onClick={() => handleWaitJob(job.id)}
+                                              disabled={actionLoading || job.status === "COMPLETED"}
+                                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-700 shadow-xs hover:bg-amber-100 disabled:opacity-50 transition"
+                                              title="Move job to waiting list"
+                                            >
+                                              <Clock size={13} />
+                                              <span>Wait</span>
+                                            </button>
+
+                                            {/* Print Button (Ctrl + P for this specific file) */}
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePrintJob(job, fileId)}
+                                              disabled={actionLoading || job.status === "COMPLETED"}
+                                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition"
+                                              title="Open print dialogue for this file"
+                                            >
+                                              <Printer size={13} />
+                                              <span>Print</span>
+                                            </button>
+
+                                            {/* Done (Complete) Button */}
+                                            <button
+                                              type="button"
+                                              onClick={() => handleCompleteJob(job.id)}
+                                              disabled={actionLoading || job.status === "COMPLETED"}
+                                              className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-primary-700 disabled:opacity-50 transition"
+                                              title="Mark as completed"
+                                            >
+                                              <Check size={13} />
+                                              <span>Done</span>
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {/* Below the files: Print Configuration */}
+                                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
+                                  <span>{job.copies} {job.copies === 1 ? "copy" : "copies"}</span>
+                                  <span>•</span>
+                                  <span>{job.paper_size}</span>
+                                  <span>•</span>
+                                  <span>{job.color_mode}</span>
+                                  <span>•</span>
+                                  <span>{job.double_sided ? "Double-sided" : "Single-sided"}</span>
+                                </div>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -836,40 +980,204 @@ export default function OperatorDashboardPage() {
               <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-3">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Waiting List Queue ({waitingList.length})</h2>
-                    <p className="text-xs text-slate-500">
-                      Customers who were absent when called and placed on hold
-                    </p>
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                      Waiting List Queue ({waitingList.length})
+                    </h2>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleCallWaiting}
-                    disabled={actionLoading || waitingList.length === 0}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-50 transition w-full sm:w-auto"
-                  >
-                    <Clock size={14} />
-                    <span>Call Waiting Customer</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {/* Search by ID input */}
+                    <div className="relative w-full sm:w-56">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={searchWaitingIdQuery}
+                        onChange={(e) => setSearchWaitingIdQuery(e.target.value)}
+                        placeholder="Search by ID (e.g. #5 or 5)..."
+                        className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-100 shadow-xs"
+                      />
+                      {searchWaitingIdQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchWaitingIdQuery("")}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-600"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCallWaiting}
+                      disabled={actionLoading || waitingList.length === 0}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-amber-700 disabled:opacity-50 transition w-full sm:w-auto shrink-0"
+                    >
+                      <Clock size={13} />
+                      <span>Call Waiting Customer</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="mt-3 divide-y divide-slate-100">
-                  {waitingList.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-400">No customers currently in waiting list.</div>
+                <div className="mt-4 space-y-4">
+                  {filteredWaitingList.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">
+                      {searchWaitingIdQuery
+                        ? `No waiting customers matching ID "${searchWaitingIdQuery}".`
+                        : "No customers currently in waiting list."}
+                    </div>
                   ) : (
-                    waitingList.map((entry) => (
-                      <div key={entry.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 py-3">
-                        <div>
-                          <p className="text-sm font-bold text-amber-700">Waiting #{entry.waiting_number}</p>
-                          <p className="text-xs text-slate-500">
-                            Status: <span className="font-semibold text-slate-700">{entry.status}</span>
-                          </p>
+                    filteredWaitingList.map((entry, idx) => {
+                      const fileNamesList =
+                        entry.file_names && entry.file_names.length > 0
+                          ? entry.file_names
+                          : entry.file_name
+                            ? [entry.file_name]
+                            : entry.files && entry.files.length > 0
+                              ? entry.files.map((f) => f.original_filename)
+                              : ["Document.pdf"];
+
+                      const receiveTimeFormatted = entry.created_at
+                        ? new Date(entry.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                        : "";
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-amber-300 hover:shadow-sm"
+                        >
+                          {/* Top Row: Sender Name (Left) & Receive Time (Right) */}
+                          <div className="flex items-center justify-between gap-3">
+                            {(entry.user_name || entry.user_email) ? (
+                              <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
+                                <User size={14} className="shrink-0 text-primary-600" />
+                                <span className="truncate">{entry.user_name || entry.user_email}</span>
+                              </div>
+                            ) : (
+                              <div />
+                            )}
+
+                            {receiveTimeFormatted && (
+                              <div
+                                className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 shrink-0"
+                                title={`Received at ${new Date(entry.created_at).toLocaleString()}`}
+                              >
+                                <Clock size={12} className="text-slate-400" />
+                                <span>{receiveTimeFormatted}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row items-start gap-4">
+                            {/* Left Side: SL and ID (previous id) side by side */}
+                            <div className="flex items-center justify-center gap-3 shrink-0 self-start pt-1">
+                              {/* Waiting SL */}
+                              <div className="flex flex-col items-center justify-center">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  SL
+                                </span>
+                                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-100 text-xs font-bold text-emerald-700">
+                                  {idx + 1}
+                                </span>
+                              </div>
+
+                              {/* Overall ID (previous id) */}
+                              <div className="flex flex-col items-center justify-center border-l border-slate-200 pl-3">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400" title="Previous Queue ID">
+                                  ID
+                                </span>
+                                <span className="text-sm font-black text-slate-800">
+                                  #{entry.serial_number ?? entry.waiting_number}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Right Side: Files with buttons (Print, Done, Remove), then Print Configuration below */}
+                            <div className="flex-1 min-w-0 sm:border-l sm:border-slate-200 sm:pl-4 space-y-3 w-full">
+                              {/* List of Files with individual Print, Done, Remove action buttons */}
+                              <div className="divide-y divide-slate-100">
+                                {fileNamesList.map((fName, fIdx) => {
+                                  const matchedFile = entry.files?.find((f) => f.original_filename === fName) || entry.files?.[fIdx];
+                                  const fileId = matchedFile?.id;
+
+                                  return (
+                                    <div
+                                      key={fIdx}
+                                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2 first:pt-0 last:pb-0"
+                                    >
+                                      {/* File Name (clickable to preview) */}
+                                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePreviewWaitingFile(entry, fileId)}
+                                          className="truncate text-left text-sm font-bold text-slate-900 transition hover:text-primary-600 hover:underline"
+                                          title="Click to preview file"
+                                        >
+                                          {fName}
+                                        </button>
+                                      </div>
+
+                                      {/* Action Buttons: Print, Done, Remove */}
+                                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                                        {/* Print Button */}
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePrintWaitingJob(entry, fileId)}
+                                          disabled={actionLoading}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition"
+                                          title="Print document"
+                                        >
+                                          <Printer size={13} />
+                                          <span>Print</span>
+                                        </button>
+
+                                        {/* Done Button */}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCompleteJob(entry.print_job_id)}
+                                          disabled={actionLoading}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-primary-700 disabled:opacity-50 transition"
+                                          title="Mark as completed"
+                                        >
+                                          <Check size={13} />
+                                          <span>Done</span>
+                                        </button>
+
+                                        {/* Remove Button */}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveWaitingEntry(entry.id)}
+                                          disabled={actionLoading}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 shadow-xs hover:bg-rose-100 disabled:opacity-50 transition"
+                                          title="Remove from waiting list"
+                                        >
+                                          <Trash2 size={13} />
+                                          <span>Remove</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Below the files: Print Configuration */}
+                              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
+                                <span>{entry.copies || 1} {(entry.copies || 1) === 1 ? "copy" : "copies"}</span>
+                                <span>•</span>
+                                <span>{entry.paper_size || "A4"}</span>
+                                <span>•</span>
+                                <span>{entry.color_mode || "BLACK_WHITE"}</span>
+                                <span>•</span>
+                                <span>{entry.double_sided ? "Double-sided" : "Single-sided"}</span>
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                        <span className="self-start sm:self-auto rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700 border border-amber-200 mt-1 sm:mt-0">
-                          On Hold
-                        </span>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </section>
@@ -967,7 +1275,7 @@ export default function OperatorDashboardPage() {
                     </div>
                     <h2 className="text-base font-bold text-slate-900">Settings</h2>
                   </div>
-                  <p className="text-xs text-slate-500 mt-1">Manage your station name and password</p>
+                  <p className="text-xs text-slate-500 mt-1">Manage your account profile</p>
                 </div>
 
                 {accountSuccess && (
@@ -1013,61 +1321,31 @@ export default function OperatorDashboardPage() {
                     </div>
                   </div>
 
-                  {/* Password Change Sub-section */}
-                  <div className="border-t border-slate-100 pt-3 space-y-3">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Change Password</p>
-                    <p className="text-[11px] text-slate-500">Leave blank if you do not wish to update your password.</p>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Current Password
-                      </label>
-                      <div className="relative">
-                        <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                        <input
-                          type="password"
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          placeholder="Current password (if setting a new password)"
-                          className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
-                        />
+                  {/* Station Status Toggle */}
+                  {station && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">Station Acceptance Status</p>
+                          <p className="text-[11px] text-slate-500">
+                            {stationIsOpen ? "Station is currently OPEN for printing" : "Station is currently CLOSED (offline)"}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleToggleOpenStatus}
+                          disabled={actionLoading}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition shadow-xs ${stationIsOpen
+                            ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                            : "bg-rose-600 text-white hover:bg-rose-700"
+                          }`}
+                        >
+                          <Power size={13} />
+                          <span>{stationIsOpen ? "Open" : "Closed"}</span>
+                        </button>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          New Password
-                        </label>
-                        <div className="relative">
-                          <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <input
-                            type="password"
-                            value={newPassword}
-                            onChange={(e) => setNewPassword(e.target.value)}
-                            placeholder="Min 6 chars"
-                            className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Confirm New Password
-                        </label>
-                        <div className="relative">
-                          <Lock size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <input
-                            type="password"
-                            value={confirmPassword}
-                            onChange={(e) => setConfirmPassword(e.target.value)}
-                            placeholder="Re-enter new password"
-                            className="w-full rounded-xl border border-slate-300 py-2 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  )}
 
                   <div className="pt-2">
                     <button

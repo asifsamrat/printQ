@@ -34,6 +34,8 @@ const (
 type PrintJob struct {
 	ID           string         `json:"id"`
 	UserID       *string        `json:"user_id,omitempty"`
+	UserName     *string        `json:"user_name,omitempty"`
+	UserEmail    *string        `json:"user_email,omitempty"`
 	StationID    string         `json:"station_id"`
 	SerialNumber *int           `json:"serial_number,omitempty"`
 	Status       PrintJobStatus `json:"status"`

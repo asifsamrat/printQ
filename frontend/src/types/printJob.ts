@@ -32,6 +32,8 @@ export interface PrintJobItemFile {
 export interface PrintJob {
   id: string;
   user_id: string;
+  user_name?: string;
+  user_email?: string;
   station_id: string;
   serial_number: number | null;
   status: PrintJobStatus;

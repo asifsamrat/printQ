@@ -1,0 +1,1 @@
+import{s as e}from"./index-DclfiqL0.js";async function t(){let t=await e.get(`/stations`);return Array.isArray(t.data)?t.data:t.data?.stations||[]}async function n(t,n){let r=await e.patch(`/stations/${t}`,n);return`station`in r.data?r.data.station:r.data}export{n,t};

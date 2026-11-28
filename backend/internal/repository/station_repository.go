@@ -27,16 +27,16 @@ func (r *StationRepository) Create(
 	ctx context.Context,
 	station *model.PrintStation,
 ) error {
-
 	query := `
 		INSERT INTO print_stations (
 			name,
 			description,
 			address,
 			phone,
+			is_open,
 			created_by
 		)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING
 			id,
 			is_open,
@@ -44,21 +44,14 @@ func (r *StationRepository) Create(
 			updated_at
 	`
 
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin create station tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	err = tx.QueryRow(
+	err := r.db.QueryRow(
 		ctx,
 		query,
 		station.Name,
 		station.Description,
 		station.Address,
 		station.Phone,
+		station.IsOpen,
 		station.CreatedBy,
 	).Scan(
 		&station.ID,
@@ -71,30 +64,7 @@ func (r *StationRepository) Create(
 		return fmt.Errorf("create print station: %w", err)
 	}
 
-	// Initialize queue counters for new station
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO station_queue_counters (station_id, last_serial_number)
-		 VALUES ($1, 0)
-		 ON CONFLICT (station_id) DO NOTHING`,
-		station.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("init station queue counter: %w", err)
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO station_waiting_counters (station_id, last_waiting_number)
-		 VALUES ($1, 0)
-		 ON CONFLICT (station_id) DO NOTHING`,
-		station.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("init station waiting counter: %w", err)
-	}
-
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (r *StationRepository) FindByID(
@@ -176,7 +146,7 @@ func (r *StationRepository) FindAll(
 
 	defer rows.Close()
 
-	var stations []model.PrintStation
+	stations := make([]model.PrintStation, 0)
 
 	for rows.Next() {
 		var station model.PrintStation

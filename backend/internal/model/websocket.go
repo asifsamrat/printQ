@@ -10,6 +10,7 @@ const (
 	EventWaitingCalled     WebSocketEventType = "WAITING_CALLED"
 	EventQueueUpdated      WebSocketEventType = "QUEUE_UPDATED"
 	EventWaitingListUpdate WebSocketEventType = "WAITING_LIST_UPDATED"
+	EventStationUpdated    WebSocketEventType = "STATION_UPDATED"
 )
 
 type WebSocketMessage struct {

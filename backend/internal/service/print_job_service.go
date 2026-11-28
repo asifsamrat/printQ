@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"mime/multipart"
+	"os"
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
@@ -11,24 +12,106 @@ import (
 )
 
 type PrintJobService struct {
-	queueRepo   *repository.QueueRepository
-	stationRepo *repository.StationRepository
-	storage     *FileStorageService
-	hub         *ws.Hub
+	queueRepo    *repository.QueueRepository
+	stationRepo  *repository.StationRepository
+	operatorRepo *repository.StationOperatorRepository
+	storage      *FileStorageService
+	hub          *ws.Hub
 }
 
 func NewPrintJobService(
 	queueRepo *repository.QueueRepository,
 	stationRepo *repository.StationRepository,
+	operatorRepo *repository.StationOperatorRepository,
 	storage *FileStorageService,
 	hub *ws.Hub,
 ) *PrintJobService {
 	return &PrintJobService{
-		queueRepo:   queueRepo,
-		stationRepo: stationRepo,
-		storage:     storage,
-		hub:         hub,
+		queueRepo:    queueRepo,
+		stationRepo:  stationRepo,
+		operatorRepo: operatorRepo,
+		storage:      storage,
+		hub:          hub,
 	}
+}
+
+func (s *PrintJobService) EnsureStationAccess(
+	ctx context.Context,
+	stationID string,
+	userID string,
+) error {
+	if s.operatorRepo == nil {
+		return nil
+	}
+	assigned, err := s.operatorRepo.IsOperatorAssigned(ctx, stationID, userID)
+	if err != nil || !assigned {
+		return ErrStationForbidden
+	}
+	return nil
+}
+
+func (s *PrintJobService) EnsureJobStationAccess(
+	ctx context.Context,
+	jobID string,
+	userID string,
+) error {
+	job, err := s.queueRepo.GetJobByID(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	return s.EnsureStationAccess(ctx, job.StationID, userID)
+}
+
+func (s *PrintJobService) EnsureWaitingStationAccess(
+	ctx context.Context,
+	waitingID string,
+	userID string,
+) error {
+	stationID, err := s.queueRepo.GetStationIDForWaiting(ctx, waitingID)
+	if err != nil {
+		return err
+	}
+	return s.EnsureStationAccess(ctx, stationID, userID)
+}
+
+func (s *PrintJobService) broadcastQueueChange(
+	stationID string,
+	jobID string,
+	serialNumber *int,
+	status any,
+) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.BroadcastAll(&model.WebSocketMessage{
+		Type: model.EventQueueUpdated,
+		Data: map[string]any{
+			"station_id":    stationID,
+			"job_id":        jobID,
+			"serial_number": serialNumber,
+			"status":        status,
+		},
+	})
+}
+
+func (s *PrintJobService) broadcastWaitingChange(
+	stationID string,
+	jobID string,
+	waitingNumber *int,
+	status any,
+) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.BroadcastAll(&model.WebSocketMessage{
+		Type: model.EventWaitingListUpdate,
+		Data: map[string]any{
+			"station_id":     stationID,
+			"job_id":         jobID,
+			"waiting_number": waitingNumber,
+			"status":         status,
+		},
+	})
 }
 
 func (s *PrintJobService) CreateJobWithFiles(
@@ -80,17 +163,7 @@ func (s *PrintJobService) CreateJobWithFiles(
 		return nil, err
 	}
 
-	if s.hub != nil {
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"status":        job.Status,
-			},
-		})
-	}
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 
 	return job, nil
 }
@@ -137,17 +210,7 @@ func (s *PrintJobService) CreateJob(
 		return nil, err
 	}
 
-	if s.hub != nil {
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"status":        job.Status,
-			},
-		})
-	}
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 
 	return job, nil
 }
@@ -184,17 +247,7 @@ func (s *PrintJobService) CallNext(
 		})
 	}
 
-	if s.hub != nil {
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"status":        job.Status,
-			},
-		})
-	}
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 
 	return job, nil
 }
@@ -220,17 +273,7 @@ func (s *PrintJobService) StartPrinting(
 		})
 	}
 
-	if s.hub != nil {
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"status":        job.Status,
-			},
-		})
-	}
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 
 	return job, nil
 }
@@ -244,29 +287,20 @@ func (s *PrintJobService) CompleteJob(
 		return nil, err
 	}
 
-	if s.hub != nil {
-		if job.UserID != nil {
-			s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-				Type:   model.EventJobCompleted,
-				UserID: *job.UserID,
-				Data: map[string]any{
-					"job_id":        job.ID,
-					"serial_number": job.SerialNumber,
-					"station_id":    job.StationID,
-				},
-			})
-		}
-
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
+	if s.hub != nil && job.UserID != nil {
+		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
+			Type:   model.EventJobCompleted,
+			UserID: *job.UserID,
 			Data: map[string]any{
 				"job_id":        job.ID,
 				"serial_number": job.SerialNumber,
-				"status":        job.Status,
+				"station_id":    job.StationID,
 			},
 		})
 	}
+
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+	s.broadcastWaitingChange(job.StationID, job.ID, nil, "COMPLETED")
 
 	return job, nil
 }
@@ -280,28 +314,20 @@ func (s *PrintJobService) MarkOwnerAbsent(
 		return nil, err
 	}
 
-	if s.hub != nil {
-		if job.UserID != nil {
-			s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-				Type:   model.EventCustomerAbsent,
-				UserID: *job.UserID,
-				Data: map[string]any{
-					"job_id":         job.ID,
-					"station_id":     job.StationID,
-					"waiting_number": entry.WaitingNumber,
-				},
-			})
-		}
-
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventWaitingListUpdate,
-			StationID: job.StationID,
+	if s.hub != nil && job.UserID != nil {
+		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
+			Type:   model.EventCustomerAbsent,
+			UserID: *job.UserID,
 			Data: map[string]any{
 				"job_id":         job.ID,
+				"station_id":     job.StationID,
 				"waiting_number": entry.WaitingNumber,
 			},
 		})
 	}
+
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+	s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
 
 	return entry, nil
 }
@@ -315,29 +341,20 @@ func (s *PrintJobService) CallNextWaiting(
 		return nil, nil, err
 	}
 
-	if s.hub != nil {
-		if job.UserID != nil {
-			s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-				Type:   model.EventWaitingCalled,
-				UserID: *job.UserID,
-				Data: map[string]any{
-					"job_id":         job.ID,
-					"station_id":     job.StationID,
-					"waiting_number": entry.WaitingNumber,
-				},
-			})
-		}
-
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventWaitingListUpdate,
-			StationID: job.StationID,
+	if s.hub != nil && job.UserID != nil {
+		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
+			Type:   model.EventWaitingCalled,
+			UserID: *job.UserID,
 			Data: map[string]any{
 				"job_id":         job.ID,
+				"station_id":     job.StationID,
 				"waiting_number": entry.WaitingNumber,
-				"status":         entry.Status,
 			},
 		})
 	}
+
+	s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 
 	return job, entry, nil
 }
@@ -364,30 +381,15 @@ func (s *PrintJobService) RemoveWaitingEntry(
 				Type:   model.EventQueueUpdated,
 				UserID: *job.UserID,
 				Data: map[string]any{
-					"job_id": job.ID,
-					"status": model.StatusCancelled,
+					"station_id": job.StationID,
+					"job_id":     job.ID,
+					"status":     model.StatusCancelled,
 				},
 			})
 		}
 
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventWaitingListUpdate,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":         job.ID,
-				"waiting_number": entry.WaitingNumber,
-				"status":         entry.Status,
-			},
-		})
-
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id": job.ID,
-				"status": job.Status,
-			},
-		})
+		s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
+		s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 	}
 
 	return entry, job, nil
@@ -409,7 +411,16 @@ func (s *PrintJobService) ClaimJobs(
 	userID string,
 	jobIDs []string,
 ) error {
-	return s.queueRepo.ClaimGuestJobs(ctx, userID, jobIDs)
+	if err := s.queueRepo.ClaimGuestJobs(ctx, userID, jobIDs); err != nil {
+		return err
+	}
+	if s.hub != nil && len(jobIDs) > 0 {
+		s.hub.BroadcastAll(&model.WebSocketMessage{
+			Type: model.EventQueueUpdated,
+			Data: map[string]any{"claimed": len(jobIDs)},
+		})
+	}
+	return nil
 }
 
 func (s *PrintJobService) GetMyJobs(
@@ -437,17 +448,8 @@ func (s *PrintJobService) ResendJob(
 		return nil, err
 	}
 
-	if s.hub != nil {
-		s.hub.SendToStation(job.StationID, &model.WebSocketMessage{
-			Type:      model.EventQueueUpdated,
-			StationID: job.StationID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"status":        job.Status,
-			},
-		})
-	}
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+	s.broadcastWaitingChange(job.StationID, jobID, nil, "CANCELLED")
 
 	return job, nil
 }
@@ -457,7 +459,27 @@ func (s *PrintJobService) DeleteJob(
 	jobID string,
 	userID string,
 ) error {
-	return s.queueRepo.DeleteJob(ctx, jobID, userID)
+	job, err := s.queueRepo.GetJobByID(ctx, jobID)
+	if err != nil {
+		// Propagate repository.ErrJobNotFound cleanly if missing
+		return s.queueRepo.DeleteJob(ctx, jobID, userID)
+	}
+
+	storagePaths, _ := s.queueRepo.GetStoragePathsForJob(ctx, jobID)
+
+	if err := s.queueRepo.DeleteJob(ctx, jobID, userID); err != nil {
+		return err
+	}
+
+	for _, p := range storagePaths {
+		if count, countErr := s.queueRepo.CountFilesByStoragePath(ctx, p); countErr == nil && count == 0 {
+			_ = os.Remove(p)
+		}
+	}
+
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, model.StatusCancelled)
+	s.broadcastWaitingChange(job.StationID, job.ID, nil, "CANCELLED")
+	return nil
 }
 
 func (s *PrintJobService) GetJobFile(

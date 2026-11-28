@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createWebSocketTicket, buildWebSocketUrl } from "../api/webSocketApi";
 
 export interface WebSocketEvent<T = any> {
@@ -27,68 +27,103 @@ export function usePrintQWebSocket({
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
-  const connect = useCallback(async () => {
-    if (!enabled) return;
-
-    try {
-      const ticket = await createWebSocketTicket();
-      const url = buildWebSocketUrl(ticket, stationId);
-
-      const ws = new WebSocket(url);
-      socketRef.current = ws;
-
-      ws.onopen = () => {
-        setIsConnected(true);
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data) as WebSocketEvent;
-          setLastEvent(parsed);
-          if (onEventRef.current) {
-            onEventRef.current(parsed);
-          }
-        } catch (err) {
-          console.error("Failed to parse websocket event:", err);
-        }
-      };
-
-      ws.onclose = () => {
-        setIsConnected(false);
-        socketRef.current = null;
-        if (enabled) {
-          reconnectTimeoutRef.current = window.setTimeout(() => {
-            connect();
-          }, 3000);
-        }
-      };
-
-      ws.onerror = (err) => {
-        console.error("WebSocket error:", err);
-        ws.close();
-      };
-    } catch (err) {
-      console.error("Failed to initialize websocket ticket:", err);
-      if (enabled) {
-        reconnectTimeoutRef.current = window.setTimeout(() => {
-          connect();
-        }, 5000);
-      }
-    }
-  }, [enabled, stationId]);
-
   useEffect(() => {
-    connect();
+    let cancelled = false;
+    let localSocket: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
 
-    return () => {
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current);
-      }
-      if (socketRef.current) {
-        socketRef.current.close();
+    const connect = async () => {
+      if (!enabled || cancelled) return;
+
+      try {
+        const ticket = await createWebSocketTicket();
+        if (cancelled) return;
+
+        const url = buildWebSocketUrl(ticket, stationId);
+        const ws = new WebSocket(url);
+        localSocket = ws;
+        socketRef.current = ws;
+
+        ws.onopen = () => {
+          if (cancelled) {
+            ws.close();
+            return;
+          }
+          setIsConnected(true);
+        };
+
+        ws.onmessage = (event) => {
+          if (cancelled) return;
+          const chunks = String(event.data || "").split("\n").filter(Boolean);
+          for (const chunk of chunks) {
+            try {
+              const parsed = JSON.parse(chunk) as WebSocketEvent;
+              setLastEvent(parsed);
+              if (onEventRef.current) {
+                onEventRef.current(parsed);
+              }
+            } catch (err) {
+              console.error("Failed to parse websocket event:", err);
+            }
+          }
+        };
+
+        ws.onclose = () => {
+          setIsConnected(false);
+          if (socketRef.current === ws) {
+            socketRef.current = null;
+          }
+          if (enabled && !cancelled) {
+            reconnectTimer = window.setTimeout(() => {
+              void connect();
+            }, 3000);
+            reconnectTimeoutRef.current = reconnectTimer;
+          }
+        };
+
+        ws.onerror = () => {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close();
+          }
+        };
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Failed to initialize websocket ticket:", err);
+          if (enabled) {
+            reconnectTimer = window.setTimeout(() => {
+              void connect();
+            }, 5000);
+            reconnectTimeoutRef.current = reconnectTimer;
+          }
+        }
       }
     };
-  }, [connect]);
+
+    if (enabled) {
+      void connect();
+    } else {
+      setIsConnected(false);
+    }
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (localSocket && (localSocket.readyState === WebSocket.OPEN || localSocket.readyState === WebSocket.CONNECTING)) {
+        localSocket.close();
+      }
+      if (socketRef.current && socketRef.current !== localSocket) {
+        socketRef.current.close();
+      }
+      socketRef.current = null;
+      setIsConnected(false);
+    };
+  }, [enabled, stationId]);
 
   return {
     isConnected,

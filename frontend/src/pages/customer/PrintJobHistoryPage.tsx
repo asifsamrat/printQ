@@ -6,9 +6,6 @@ import {
   Trash2,
   CheckCircle2,
   Clock,
-  FileText,
-  File,
-  Image as ImageIcon,
   User,
   ExternalLink,
   RotateCw,
@@ -16,9 +13,12 @@ import {
 } from "lucide-react";
 
 import { getMyPrintJobs, deletePrintJob, resendPrintJob } from "../../api/printJobApi";
+import { useAuth } from "../../context/AuthContext";
 import type { PrintJobTracking } from "../../types/printJobTracking";
 import CustomerNavbar from "../../components/layout/CustomerNavbar";
+import { FileFormatIcon } from "../../components/common/FileFormatIcon";
 import { usePrintQWebSocket } from "../../hooks/usePrintQWebSocket";
+import { getJobFileUrl } from "../../utils/apiConfig";
 
 interface ConfirmModalState {
   title: string;
@@ -28,6 +28,7 @@ interface ConfirmModalState {
 }
 
 export default function PrintJobHistoryPage() {
+  const { user } = useAuth();
   const [jobs, setJobs] = useState<PrintJobTracking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -43,9 +44,13 @@ export default function PrintJobHistoryPage() {
       setError("");
       const res = await getMyPrintJobs(50, 0);
       setJobs(res.jobs || []);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load jobs history:", err);
-      setError("Unable to load print jobs history.");
+      if (err?.response?.status === 401) {
+        setError("Your session has expired. Redirecting to sign in...");
+      } else {
+        setError("Unable to load print jobs history. Please make sure the server is running and try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -74,11 +79,12 @@ export default function PrintJobHistoryPage() {
       onConfirm: async () => {
         try {
           setDeletingJobId(jobId);
+          setError("");
           await deletePrintJob(jobId);
           setJobs((prev) => prev.filter((j) => j.id !== jobId));
-        } catch (err) {
+        } catch (err: any) {
           console.error("Failed to delete print job:", err);
-          setJobs((prev) => prev.filter((j) => j.id !== jobId));
+          setError(err?.response?.data?.error || "Failed to delete print job. Please try again.");
         } finally {
           setDeletingJobId(null);
         }
@@ -97,10 +103,20 @@ export default function PrintJobHistoryPage() {
       onConfirm: async () => {
         try {
           setClearingAll(true);
-          await Promise.allSettled(queueList.map((j) => deletePrintJob(j.id)));
-          setJobs((prev) => prev.filter((j) => j.status === "COMPLETED"));
+          setError("");
+          const results = await Promise.allSettled(queueList.map((j) => deletePrintJob(j.id)));
+          const removedIds = new Set(
+            queueList.filter((_, idx) => results[idx].status === "fulfilled").map((j) => j.id)
+          );
+          if (removedIds.size > 0) {
+            setJobs((prev) => prev.filter((j) => !removedIds.has(j.id)));
+          }
+          if (removedIds.size < queueList.length) {
+            setError("Some queued print jobs could not be removed. Please try again.");
+          }
         } catch (err) {
           console.error("Failed to clear queue jobs:", err);
+          setError("Failed to clear queued print jobs. Please try again.");
         } finally {
           setClearingAll(false);
         }
@@ -119,10 +135,20 @@ export default function PrintJobHistoryPage() {
       onConfirm: async () => {
         try {
           setClearingAll(true);
-          await Promise.allSettled(completedList.map((j) => deletePrintJob(j.id)));
-          setJobs((prev) => prev.filter((j) => j.status !== "COMPLETED"));
+          setError("");
+          const results = await Promise.allSettled(completedList.map((j) => deletePrintJob(j.id)));
+          const removedIds = new Set(
+            completedList.filter((_, idx) => results[idx].status === "fulfilled").map((j) => j.id)
+          );
+          if (removedIds.size > 0) {
+            setJobs((prev) => prev.filter((j) => !removedIds.has(j.id)));
+          }
+          if (removedIds.size < completedList.length) {
+            setError("Some completed jobs could not be removed. Please try again.");
+          }
         } catch (err) {
           console.error("Failed to clear completed jobs:", err);
+          setError("Failed to clear completed print jobs. Please try again.");
         } finally {
           setClearingAll(false);
         }
@@ -131,75 +157,70 @@ export default function PrintJobHistoryPage() {
   };
 
   const refreshJobsQuietly = async () => {
+    if (!user) return;
     try {
       const res = await getMyPrintJobs(50, 0);
-      if (res?.jobs) setJobs(res.jobs);
+      if (res?.jobs) {
+        setJobs(res.jobs);
+        setError("");
+      }
     } catch {
       // quiet refresh
     }
   };
 
   usePrintQWebSocket({
+    enabled: !!user,
     onEvent: () => {
       refreshJobsQuietly();
     },
   });
 
   useEffect(() => {
+    if (!user) return;
     loadJobs();
     const interval = setInterval(() => {
       refreshJobsQuietly();
     }, 4000);
     return () => clearInterval(interval);
-  }, []);
+  }, [user]);
 
   const activeJobs = jobs.filter((j) => j.status !== "COMPLETED");
   const completedJobs = jobs.filter((j) => j.status === "COMPLETED");
 
-  const getFileIcon = (fileName?: string) => {
-    if (!fileName) {
-      return (
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-500">
-          <File size={16} />
-        </span>
-      );
+  // Format date/time based on age:
+  // - Current day (< 24 hours): only time (e.g. "07:04 PM")
+  // - More than 24 hours (within same year): day + month (e.g. "22 Nov")
+  // - Older than 1 year (or different year): day + month + year (e.g. "22 Nov 2025")
+  const formatJobTimestamp = (dateString: string): string => {
+    if (!dateString) return "";
+    const createdDate = new Date(dateString);
+    if (isNaN(createdDate.getTime())) return "";
+
+    const now = new Date();
+    const diffMs = now.getTime() - createdDate.getTime();
+    const diffHours = diffMs / (1000 * 60 * 60);
+
+    // Current day / within 24 hours: show only time
+    if (diffHours >= 0 && diffHours < 24) {
+      return createdDate.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
     }
-    const ext = fileName.slice(fileName.lastIndexOf(".")).toLowerCase();
-    if (ext === ".pdf") {
-      return (
-        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-red-200 bg-red-50 text-red-600 shadow-xs">
-          <FileText size={16} />
-          <span className="absolute -bottom-1 -right-1 rounded bg-red-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
-            pdf
-          </span>
-        </span>
-      );
+
+    // Passes one year or different year: show day month year (e.g. "22 Nov 2025")
+    if (createdDate.getFullYear() !== now.getFullYear()) {
+      const day = createdDate.getDate();
+      const month = createdDate.toLocaleDateString("en-US", { month: "short" });
+      const year = createdDate.getFullYear();
+      return `${day} ${month} ${year}`;
     }
-    if (ext === ".doc" || ext === ".docx") {
-      return (
-        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-blue-200 bg-blue-50 text-blue-600 shadow-xs">
-          <FileText size={16} />
-          <span className="absolute -bottom-1 -right-1 rounded bg-blue-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
-            doc
-          </span>
-        </span>
-      );
-    }
-    if (ext === ".jpg" || ext === ".jpeg" || ext === ".png") {
-      return (
-        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-600 shadow-xs">
-          <ImageIcon size={15} />
-          <span className="absolute -bottom-1 -right-1 rounded bg-emerald-600 px-0.5 text-[8px] font-black uppercase text-white leading-none">
-            img
-          </span>
-        </span>
-      );
-    }
-    return (
-      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-500">
-        <File size={16} />
-      </span>
-    );
+
+    // Passes 24 hours: show day month (e.g. "22 Nov")
+    const day = createdDate.getDate();
+    const month = createdDate.toLocaleDateString("en-US", { month: "short" });
+    return `${day} ${month}`;
   };
 
   const renderJobCard = (job: PrintJobTracking, idx: number, isCompletedList: boolean = false) => {
@@ -217,6 +238,7 @@ export default function PrintJobHistoryPage() {
           : [`Document #${idx + 1}`];
 
     const isStationOffline = job.station_is_open === false;
+    const isNotDeliveredOffline = isStationOffline && job.status === "QUEUED";
 
     // Live serial (queue position in line for active jobs, waiting number for on-hold jobs, or permanent serial for completed)
     const liveSerial =
@@ -235,18 +257,27 @@ export default function PrintJobHistoryPage() {
         ? `${job.serial_number}`
         : "—";
 
+    const formattedTimestamp = formatJobTimestamp(job.created_at);
+
     return (
       <div
         key={job.id}
-        className={`relative rounded-xl border p-4 sm:p-5 transition ${isQueueActive
-          ? "border-blue-200 bg-blue-50/40 shadow-sm"
-          : isCompletedList
-            ? "border-slate-200 bg-white"
-            : "border-slate-200 bg-white"
+        className={`relative rounded-xl border p-3.5 sm:p-5 transition ${isQueueActive
+          ? "border-primary-200 bg-primary-50/25 shadow-sm"
+          : "border-slate-200 bg-white"
           }`}
       >
-        {/* Three dot actions menu positioned at top right */}
-        <div className="absolute right-3.5 top-3.5 z-20">
+        {/* Three dot actions menu positioned at top right with timestamp for all inqueue & completed jobs */}
+        <div className="absolute right-3 top-3 sm:right-3.5 sm:top-3.5 z-20 flex items-center gap-1.5 sm:gap-2">
+          {formattedTimestamp && (
+            <span
+              className="text-2xs font-semibold text-slate-400 select-none whitespace-nowrap"
+              title={`Sent at ${new Date(job.created_at).toLocaleString()}`}
+            >
+              {formattedTimestamp}
+            </span>
+          )}
+
           <button
             type="button"
             onClick={(e) => {
@@ -299,25 +330,30 @@ export default function PrintJobHistoryPage() {
           )}
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pr-7 sm:pr-8">
-          <div className="min-w-0 flex-1">
-            {/* First: Station Name with Profile/User Icon (srl number removed) */}
-            <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0 flex-1 pr-24 sm:pr-28">
+            {/* First: Station / Receiver Name with button-pill ID (id:id) */}
+            <div className="flex items-center gap-2 min-w-0">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-primary-700">
                 <User size={15} />
               </span>
-              <p className="truncate text-base font-bold text-primary-700">
-                {job.station_name}
-              </p>
+              <div className="flex items-center gap-2 min-w-0">
+                <p className="truncate text-sm sm:text-base font-bold text-primary-700">
+                  {job.station_name}
+                </p>
+                {jobId && jobId !== "—" && (
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-2xs font-bold text-slate-600 shadow-2xs select-none">
+                    id:{jobId}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Second: File(s) with format icon - one file per row in a vertical list */}
             <div className="mt-2.5 flex flex-col items-start gap-1.5 pl-9">
               {fileNamesList.map((fName, fIdx) => {
                 const matchedFile = job.files?.find((f) => f.original_filename === fName) || job.files?.[fIdx];
-                const fileUrl = matchedFile?.id
-                  ? `${import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1"}/print-jobs/files/${matchedFile.id}`
-                  : undefined;
+                const fileUrl = matchedFile?.id ? getJobFileUrl(matchedFile.id) : undefined;
 
                 return (
                   <a
@@ -336,7 +372,7 @@ export default function PrintJobHistoryPage() {
                       }`}
                     title={fileUrl ? "Click to open full preview in new tab" : fName}
                   >
-                    {getFileIcon(fName)}
+                    <FileFormatIcon fileName={fName} />
                     <span
                       className={`truncate text-sm font-semibold transition-colors ${fileUrl
                           ? "text-slate-900 hover:text-primary-700 hover:underline"
@@ -363,49 +399,72 @@ export default function PrintJobHistoryPage() {
               <span>{job.color_mode}</span>
               <span>•</span>
               <span>{job.paper_size}</span>
-              <span>•</span>
-              <span>{new Date(job.created_at).toLocaleDateString()}</span>
             </div>
           </div>
 
-          {isStationOffline && isQueueActive ? (
-            /* Replacing queue SL and ID section when station is not online */
-            <div className="flex flex-col items-center justify-center text-center px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 min-w-[170px] self-center">
+          {isCompletedList ? null : isNotDeliveredOffline ? (
+            /* Replacing queue SL and ID section when queued job awaits an offline station */
+            <div className="flex w-full sm:w-auto sm:min-w-[170px] sm:mt-5 flex-col items-center justify-center text-center px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 self-center">
               <div className="flex items-center gap-1.5 text-xs font-bold text-amber-700">
                 <Clock size={14} className="shrink-0 text-amber-600 animate-pulse" />
                 <span>Not delivered yet</span>
               </div>
-              <span className="text-[10px] text-amber-600 font-medium mt-1">
+              <span className="text-2xs text-amber-600 font-medium mt-1">
                 Station is currently offline
               </span>
             </div>
           ) : (
-            <div className="flex items-center justify-between sm:justify-end gap-4 sm:gap-7 shrink-0 self-center pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-              {/* Field 1: Live Serial / SL (Top: Number, Bottom: Definition) - perfectly centered */}
-              <div className="flex flex-col items-center justify-center text-center min-w-[90px]">
-                <span
-                  className={`text-3xl sm:text-4xl font-black tracking-tight text-center ${job.waiting_number
-                      ? "text-amber-600"
-                      : isCompletedList
-                        ? "text-emerald-600"
-                        : "text-primary-600"
-                    }`}
-                  title="Live Serial Position"
+            <div className="w-full sm:w-auto flex items-center justify-center pt-3 sm:pt-5 sm:self-center border-t sm:border-t-0 border-slate-100">
+              {/* Live Serial / SL (Circular clock-inspired dial system centered vertically & horizontally on mobile and desktop) */}
+              <div className="flex flex-col items-center justify-center mx-auto sm:mx-0">
+                <div
+                  className={`relative flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border-2 transition-all ${
+                    job.waiting_number
+                      ? "border-amber-400/80 bg-gradient-to-br from-amber-50 via-white to-amber-100/70 shadow-md shadow-amber-200/50 ring-2 ring-amber-100"
+                      : "border-primary-500/80 bg-gradient-to-br from-primary-50/90 via-white to-emerald-100/60 shadow-md shadow-primary-200/50 ring-2 ring-primary-100"
+                  }`}
                 >
-                  {liveSerial}
-                </span>
-                <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
-                  Serial
-                </div>
-              </div>
+                  {/* Outer clock dial ticks (12, 3, 6, 9 o'clock) */}
+                  <span
+                    className={`absolute top-1 left-1/2 -translate-x-1/2 h-1 w-0.5 rounded-full ${
+                      job.waiting_number ? "bg-amber-400" : "bg-primary-400"
+                    }`}
+                  />
+                  <span
+                    className={`absolute bottom-1 left-1/2 -translate-x-1/2 h-1 w-0.5 rounded-full ${
+                      job.waiting_number ? "bg-amber-400" : "bg-primary-400"
+                    }`}
+                  />
+                  <span
+                    className={`absolute left-1 top-1/2 -translate-y-1/2 h-0.5 w-1 rounded-full ${
+                      job.waiting_number ? "bg-amber-400" : "bg-primary-400"
+                    }`}
+                  />
+                  <span
+                    className={`absolute right-1 top-1/2 -translate-y-1/2 h-0.5 w-1 rounded-full ${
+                      job.waiting_number ? "bg-amber-400" : "bg-primary-400"
+                    }`}
+                  />
 
-              {/* Field 2: Permanent ID (Top: Number, Bottom: Definition) - perfectly centered */}
-              <div className="border-l border-slate-200 pl-4 sm:pl-7 flex flex-col items-center justify-center text-center min-w-[70px]">
-                <div className="text-3xl sm:text-4xl font-black tracking-tight text-slate-800 text-center">
-                  #{jobId}
+                  {/* Serial Value positioned cleanly in clock dial face */}
+                  <div className="flex flex-col items-center justify-center text-center">
+                    <span
+                      className={`text-xl sm:text-2xl font-black tracking-tight leading-none ${
+                        job.waiting_number ? "text-amber-700" : "text-primary-700"
+                      }`}
+                      title="Live Serial Position"
+                    >
+                      {liveSerial}
+                    </span>
+                  </div>
                 </div>
-                <div className="mt-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
-                  ID
+
+                <div
+                  className={`mt-1 text-2xs font-bold uppercase tracking-wider text-center ${
+                    job.waiting_number ? "text-amber-600" : "text-primary-600"
+                  }`}
+                >
+                  Serial
                 </div>
               </div>
             </div>
@@ -419,27 +478,40 @@ export default function PrintJobHistoryPage() {
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <CustomerNavbar />
 
-      <main className="flex-1 px-4 py-8">
+      <main className="flex-1 px-3 sm:px-4 py-6 sm:py-8">
         <div className="mx-auto max-w-3xl space-y-6">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">My Print Jobs</h1>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+              My Print Jobs
+            </h1>
+            <p className="mt-1 text-xs sm:text-sm text-slate-500">
+              Track your live serial position or manage recent documents
+            </p>
           </div>
 
           {loading ? (
-            <div className="rounded-2xl bg-white p-12 text-center text-slate-500 shadow-sm">
+            <div className="rounded-2xl bg-white p-12 text-center text-sm text-slate-500 shadow-sm">
               Loading jobs...
             </div>
           ) : error ? (
-            <div className="rounded-2xl bg-white p-8 text-center text-red-600 shadow-sm">
-              {error}
+            <div className="rounded-2xl border border-red-100 bg-white p-8 text-center shadow-sm space-y-4">
+              <p className="text-sm font-medium text-red-600">{error}</p>
+              <button
+                type="button"
+                onClick={loadJobs}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-primary-700 transition"
+              >
+                <RotateCw size={14} />
+                <span>Try Again</span>
+              </button>
             </div>
           ) : jobs.length === 0 ? (
-            <div className="rounded-2xl bg-white p-12 text-center shadow-sm">
+            <div className="rounded-2xl bg-white p-10 sm:p-12 text-center shadow-sm">
               <Printer className="mx-auto text-slate-300" size={48} />
-              <p className="mt-4 text-slate-600">You haven't submitted any print jobs yet.</p>
+              <p className="mt-4 text-sm text-slate-600">You haven't submitted any print jobs yet.</p>
               <Link
                 to="/customer"
-                className="mt-4 inline-block rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                className="mt-4 inline-block rounded-lg bg-primary-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-primary-700 transition"
               >
                 Find a Station
               </Link>
@@ -449,10 +521,10 @@ export default function PrintJobHistoryPage() {
               {/* Active / In-Progress Queue Jobs */}
               {activeJobs.length > 0 && (
                 <div className="space-y-3.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Clock className="text-primary-600" size={18} />
-                      <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                      <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
                         In Queue ({activeJobs.length})
                       </h2>
                     </div>
@@ -476,10 +548,10 @@ export default function PrintJobHistoryPage() {
 
               {/* Recent Completed Jobs Section */}
               <div className="space-y-3.5 pt-2">
-                <div className="flex items-center justify-between border-t border-slate-200/80 pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-6">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="text-emerald-600" size={18} />
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                    <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
                       Recent Completed Jobs ({completedJobs.length})
                     </h2>
                   </div>

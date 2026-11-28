@@ -1,4 +1,5 @@
 import api from "./axios";
+import { getWebSocketBaseUrl } from "../utils/apiConfig";
 
 interface WebSocketTicketResponse {
   ticket: string;
@@ -11,9 +12,7 @@ export async function createWebSocketTicket(): Promise<string> {
 }
 
 export function buildWebSocketUrl(ticket: string, stationId?: string): string {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const host = "localhost:8080";
-  let url = `${protocol}//${host}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`;
+  let url = `${getWebSocketBaseUrl()}?ticket=${encodeURIComponent(ticket)}`;
 
   if (stationId) {
     url += `&station_id=${encodeURIComponent(stationId)}`;

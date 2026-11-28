@@ -1,7 +1,8 @@
 import axios from "axios";
+import { getApiBaseUrl } from "../utils/apiConfig";
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL,
+  baseURL: getApiBaseUrl(),
 });
 
 // Attach the access token to authenticated requests.
@@ -14,5 +15,22 @@ api.interceptors.request.use((config) => {
 
   return config;
 });
+
+// Clear stale session state if an authenticated request is rejected with 401 Unauthorized.
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const hadAuthHeader = Boolean(error?.config?.headers?.Authorization);
+
+    if (status === 401 && hadAuthHeader) {
+      localStorage.removeItem("access_token");
+      localStorage.removeItem("user");
+      window.dispatchEvent(new CustomEvent("auth:unauthorized"));
+    }
+
+    return Promise.reject(error);
+  }
+);
 
 export default api;

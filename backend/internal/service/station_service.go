@@ -7,18 +7,41 @@ import (
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
+	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
 )
 
+var ErrStationForbidden = errors.New("you are not authorized to manage this station")
+
 type StationService struct {
-	repo *repository.StationRepository
+	repo         *repository.StationRepository
+	operatorRepo *repository.StationOperatorRepository
+	hub          *ws.Hub
 }
 
 func NewStationService(
 	repo *repository.StationRepository,
+	operatorRepo *repository.StationOperatorRepository,
+	hub *ws.Hub,
 ) *StationService {
 	return &StationService{
-		repo: repo,
+		repo:         repo,
+		operatorRepo: operatorRepo,
+		hub:          hub,
 	}
+}
+
+func (s *StationService) broadcastStationUpdate(station *model.PrintStation) {
+	if s.hub == nil || station == nil {
+		return
+	}
+	s.hub.BroadcastAll(&model.WebSocketMessage{
+		Type: model.EventStationUpdated,
+		Data: map[string]any{
+			"station_id": station.ID,
+			"is_open":    station.IsOpen,
+			"name":       station.Name,
+		},
+	})
 }
 
 func (s *StationService) Create(
@@ -57,6 +80,7 @@ func (s *StationService) Create(
 		Description: description,
 		Address:     address,
 		Phone:       phone,
+		IsOpen:      true,
 		CreatedBy:   userID,
 	}
 
@@ -64,6 +88,7 @@ func (s *StationService) Create(
 		return nil, err
 	}
 
+	s.broadcastStationUpdate(station)
 	return station, nil
 }
 
@@ -85,8 +110,15 @@ func (s *StationService) GetAll(
 func (s *StationService) Update(
 	ctx context.Context,
 	id string,
+	userID string,
 	req model.UpdatePrintStationRequest,
 ) (*model.PrintStation, error) {
+	if s.operatorRepo != nil {
+		assigned, err := s.operatorRepo.IsOperatorAssigned(ctx, id, userID)
+		if err != nil || !assigned {
+			return nil, ErrStationForbidden
+		}
+	}
 
 	station, err := s.repo.FindByID(ctx, id)
 
@@ -120,5 +152,6 @@ func (s *StationService) Update(
 		return nil, err
 	}
 
+	s.broadcastStationUpdate(station)
 	return station, nil
 }

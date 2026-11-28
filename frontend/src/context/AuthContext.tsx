@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { signInWithPopup } from "firebase/auth";
+import { signInWithPopup, signOut } from "firebase/auth";
 import { auth, googleProvider } from "../config/firebase";
 
 import api from "../api/axios";
@@ -24,8 +24,7 @@ interface AuthContextType {
   loginWithGoogle: (credential: string) => Promise<void>;
   signInWithGoogleFirebase: () => Promise<void>;
   register: (data: RegisterRequest) => Promise<void>;
-  switchRole: (role: "CUSTOMER" | "OPERATOR" | "ADMIN") => Promise<void>;
-  updateProfile: (data: { name: string; role: "CUSTOMER" | "OPERATOR" }) => Promise<void>;
+  switchRole: (role: "CUSTOMER" | "OPERATOR") => Promise<void>;
   updateSettings: (data: { name: string; current_password?: string; new_password?: string }) => Promise<void>;
   logout: () => void;
 }
@@ -47,23 +46,55 @@ async function checkAndClaimGuestJobs() {
   }
 }
 
+// Check if a stored JWT token is structurally valid and not expired
+function isJwtTokenValid(token: string | null): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { exp?: number };
+    if (typeof payload.exp === "number") {
+      return payload.exp * 1000 > Date.now();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const savedUser = localStorage.getItem("user");
+    const token = localStorage.getItem("access_token");
 
-    if (savedUser) {
+    if (savedUser && isJwtTokenValid(token)) {
       try {
         setUser(JSON.parse(savedUser) as User);
       } catch {
         localStorage.removeItem("user");
         localStorage.removeItem("access_token");
       }
+    } else if (savedUser || token) {
+      localStorage.removeItem("user");
+      localStorage.removeItem("access_token");
     }
 
     setLoading(false);
+
+    const handleUnauthorized = () => {
+      setUser(null);
+    };
+
+    window.addEventListener("auth:unauthorized", handleUnauthorized);
+    return () => {
+      window.removeEventListener("auth:unauthorized", handleUnauthorized);
+    };
   }, []);
 
   const login = async (data: LoginRequest) => {
@@ -104,21 +135,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await api.post("/auth/register", data);
   };
 
-  const switchRole = async (targetRole: "CUSTOMER" | "OPERATOR" | "ADMIN") => {
+  const switchRole = async (targetRole: "CUSTOMER" | "OPERATOR") => {
     const response = await api.post<LoginResponse>("/users/switch-mode", {
       role: targetRole,
     });
-
-    const token = response.data.access_token || response.data.token || "";
-    const updatedUser = response.data.user;
-
-    localStorage.setItem("access_token", token);
-    localStorage.setItem("user", JSON.stringify(updatedUser));
-    setUser(updatedUser);
-  };
-
-  const updateProfile = async (data: { name: string; role: "CUSTOMER" | "OPERATOR" }) => {
-    const response = await api.patch<LoginResponse>("/users/profile", data);
 
     const token = response.data.access_token || response.data.token || "";
     const updatedUser = response.data.user;
@@ -143,11 +163,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem("access_token");
     localStorage.removeItem("user");
     setUser(null);
+    void signOut(auth).catch(() => {});
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, loginWithGoogle, signInWithGoogleFirebase, register, switchRole, updateProfile, updateSettings, logout }}
+      value={{ user, loading, login, loginWithGoogle, signInWithGoogleFirebase, register, switchRole, updateSettings, logout }}
     >
       {children}
     </AuthContext.Provider>

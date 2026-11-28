@@ -7,7 +7,6 @@ type UserRole string
 const (
 	RoleCustomer UserRole = "CUSTOMER"
 	RoleOperator UserRole = "OPERATOR"
-	RoleAdmin    UserRole = "ADMIN"
 )
 
 type User struct {
@@ -41,8 +40,4 @@ type GoogleLoginRequest struct {
 type AuthResponse struct {
 	AccessToken string `json:"access_token"`
 	User        User   `json:"user"`
-}
-
-type UpdateUserRoleRequest struct {
-	Role UserRole `json:"role" binding:"required"`
 }

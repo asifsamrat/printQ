@@ -7,33 +7,26 @@ import RegisterPage from "../pages/auth/RegisterPage";
 
 import CustomerDashboard from "../pages/customer/CustomerDashboard";
 import OperatorDashboardPage from "../pages/operator/OperatorDashboardPage";
-import AdminDashboard from "../pages/admin/AdminDashboard";
-import StationDetailsPage from "../pages/customer/StationDetailsPage";
-import UploadPrintJobPage from "../pages/customer/UploadPrintJobPage";
 import PrintJobHistoryPage from "../pages/customer/PrintJobHistoryPage";
 import SavedStationsPage from "../pages/customer/SavedStationsPage";
 
-import type { UserRole } from "../types/auth";
-
 function ProtectedRoute({
   children,
-  allowedRoles,
 }: {
   children: React.ReactNode;
-  allowedRoles?: UserRole[];
 }) {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div className="p-8 text-center">Loading...</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-8 text-sm font-medium text-slate-500">
+        Loading...
+      </div>
+    );
   }
 
   if (!user) {
     return <Navigate to="/login" replace />;
-  }
-
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
-    return <Navigate to="/" replace />;
   }
 
   return children;
@@ -42,20 +35,21 @@ function ProtectedRoute({
 function HomeRedirect() {
   const { user, loading } = useAuth();
 
-  if (loading) return <div className="p-8 text-center">Loading...</div>;
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-8 text-sm font-medium text-slate-500">
+        Loading...
+      </div>
+    );
+  }
 
   if (!user) return <Navigate to="/customer" replace />;
 
-  switch (user.role) {
-    case "CUSTOMER":
-      return <Navigate to="/customer" replace />;
-    case "OPERATOR":
-      return <Navigate to="/operator" replace />;
-    case "ADMIN":
-      return <Navigate to="/admin" replace />;
-    default:
-      return <Navigate to="/customer" replace />;
+  if (user.role === "OPERATOR") {
+    return <Navigate to="/operator" replace />;
   }
+
+  return <Navigate to="/customer" replace />;
 }
 
 export default function AppRoutes() {
@@ -74,7 +68,7 @@ export default function AppRoutes() {
       <Route
         path="/customer/jobs"
         element={
-          <ProtectedRoute allowedRoles={["CUSTOMER", "OPERATOR", "ADMIN"]}>
+          <ProtectedRoute>
             <PrintJobHistoryPage />
           </ProtectedRoute>
         }
@@ -83,20 +77,10 @@ export default function AppRoutes() {
       <Route
         path="/customer/saved-stations"
         element={
-          <ProtectedRoute allowedRoles={["CUSTOMER", "OPERATOR", "ADMIN"]}>
+          <ProtectedRoute>
             <SavedStationsPage />
           </ProtectedRoute>
         }
-      />
-
-      <Route
-        path="/customer/stations/:stationId"
-        element={<StationDetailsPage />}
-      />
-
-      <Route
-        path="/customer/stations/:stationId/upload"
-        element={<UploadPrintJobPage />}
       />
 
       <Route
@@ -109,15 +93,6 @@ export default function AppRoutes() {
         element={
           <ProtectedRoute>
             <OperatorDashboardPage />
-          </ProtectedRoute>
-        }
-      />
-
-      <Route
-        path="/admin"
-        element={
-          <ProtectedRoute allowedRoles={["ADMIN"]}>
-            <AdminDashboard />
           </ProtectedRoute>
         }
       />

@@ -14,6 +14,7 @@ import (
 
 var (
 	ErrNoQueuedJob      = errors.New("no queued job available")
+	ErrNoWaitingEntry   = errors.New("no waiting list entry available")
 	ErrInvalidJobStatus = errors.New("invalid job status")
 	ErrJobNotFound      = errors.New("print job not found")
 )
@@ -26,6 +27,46 @@ func NewQueueRepository(db *pgxpool.Pool) *QueueRepository {
 	return &QueueRepository{
 		db: db,
 	}
+}
+
+// nextStationSerialTx atomically allocates the next monotonic serial number for a station.
+func nextStationSerialTx(ctx context.Context, tx pgx.Tx, stationID string) (int, error) {
+	var lastSerial int
+	err := tx.QueryRow(
+		ctx,
+		`
+		SELECT GREATEST(
+			ps.last_serial_number,
+			COALESCE((SELECT MAX(pj.serial_number) FROM print_jobs pj WHERE pj.station_id = ps.id), 0)
+		)
+		FROM print_stations ps
+		WHERE ps.id = $1
+		FOR UPDATE OF ps
+		`,
+		stationID,
+	).Scan(&lastSerial)
+	if err != nil {
+		return 0, err
+	}
+
+	nextSerial := lastSerial + 1
+
+	_, err = tx.Exec(
+		ctx,
+		`
+		UPDATE print_stations
+		SET last_serial_number = $1,
+		    updated_at = NOW()
+		WHERE id = $2
+		`,
+		nextSerial,
+		stationID,
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	return nextSerial, nil
 }
 
 func (r *QueueRepository) CreateQueuedJob(
@@ -41,51 +82,7 @@ func (r *QueueRepository) CreateQueuedJob(
 		_ = tx.Rollback(ctx)
 	}()
 
-	// Ensure counter row exists
-	_, err = tx.Exec(
-		ctx,
-		`
-		INSERT INTO station_queue_counters (
-			station_id,
-			last_serial_number
-		)
-		VALUES ($1, 0)
-		ON CONFLICT (station_id) DO NOTHING
-		`,
-		job.StationID,
-	)
-	if err != nil {
-		return err
-	}
-
-	var lastSerial int
-	err = tx.QueryRow(
-		ctx,
-		`
-		SELECT last_serial_number
-		FROM station_queue_counters
-		WHERE station_id = $1
-		FOR UPDATE
-		`,
-		job.StationID,
-	).Scan(&lastSerial)
-	if err != nil {
-		return err
-	}
-
-	nextSerial := lastSerial + 1
-
-	_, err = tx.Exec(
-		ctx,
-		`
-		UPDATE station_queue_counters
-		SET last_serial_number = $1,
-		    updated_at = NOW()
-		WHERE station_id = $2
-		`,
-		nextSerial,
-		job.StationID,
-	)
+	nextSerial, err := nextStationSerialTx(ctx, tx, job.StationID)
 	if err != nil {
 		return err
 	}
@@ -178,18 +175,11 @@ func (r *QueueRepository) CreateQueuedJobWithFiles(
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
 
-	var nextSerial int
-	err = tx.QueryRow(
-		ctx,
-		`
-		SELECT COALESCE(MAX(serial_number), 0) + 1
-		FROM print_jobs
-		WHERE station_id = $1
-		`,
-		job.StationID,
-	).Scan(&nextSerial)
+	nextSerial, err := nextStationSerialTx(ctx, tx, job.StationID)
 	if err != nil {
 		return err
 	}
@@ -602,7 +592,7 @@ func (r *QueueRepository) CompleteJob(
 			completed_at = NOW(),
 			updated_at = NOW()
 		WHERE id = $1
-		  AND status IN ('PRINTING', 'CALLED', 'OWNER_ABSENT')
+		  AND status IN ('QUEUED', 'CALLED', 'PRINTING', 'OWNER_ABSENT')
 		RETURNING
 			id,
 			user_id,
@@ -750,30 +740,13 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 		return nil, nil, err
 	}
 
-	// Ensure counter row exists
-	_, err = tx.Exec(
-		ctx,
-		`
-		INSERT INTO station_waiting_counters (
-			station_id,
-			last_waiting_number
-		)
-		VALUES ($1, 0)
-		ON CONFLICT (station_id) DO NOTHING
-		`,
-		job.StationID,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	var lastWaiting int
 	err = tx.QueryRow(
 		ctx,
 		`
 		SELECT last_waiting_number
-		FROM station_waiting_counters
-		WHERE station_id = $1
+		FROM print_stations
+		WHERE id = $1
 		FOR UPDATE
 		`,
 		job.StationID,
@@ -787,10 +760,10 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 	_, err = tx.Exec(
 		ctx,
 		`
-		UPDATE station_waiting_counters
+		UPDATE print_stations
 		SET last_waiting_number = $1,
 		    updated_at = NOW()
-		WHERE station_id = $2
+		WHERE id = $2
 		`,
 		nextWaiting,
 		job.StationID,
@@ -1262,16 +1235,12 @@ func (r *QueueRepository) GetTrackingByID(
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
 			) AS last_finished_serial,
-			(
-				SELECT sqc.last_serial_number
-				FROM station_queue_counters sqc
-				WHERE sqc.station_id = p.station_id
-			) AS total_station_serial,
+			s.last_serial_number AS total_station_serial,
 			(
 				SELECT COUNT(*)
 				FROM print_jobs qcount
 				WHERE qcount.station_id = p.station_id
-				  AND qcount.status = 'QUEUED'
+				  AND qcount.status IN ('QUEUED', 'CALLED', 'PRINTING')
 			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
@@ -1348,16 +1317,12 @@ func (r *QueueRepository) GetUserJobs(
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
 			) AS last_finished_serial,
-			(
-				SELECT sqc.last_serial_number
-				FROM station_queue_counters sqc
-				WHERE sqc.station_id = p.station_id
-			) AS total_station_serial,
+			s.last_serial_number AS total_station_serial,
 			(
 				SELECT COUNT(*)
 				FROM print_jobs qcount
 				WHERE qcount.station_id = p.station_id
-				  AND qcount.status = 'QUEUED'
+				  AND qcount.status IN ('QUEUED', 'CALLED', 'PRINTING')
 			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
@@ -1540,16 +1505,12 @@ func (r *QueueRepository) GetTrackingByIDPublic(
 				WHERE c.station_id = p.station_id
 				  AND c.status = 'COMPLETED'
 			) AS last_finished_serial,
-			(
-				SELECT sqc.last_serial_number
-				FROM station_queue_counters sqc
-				WHERE sqc.station_id = p.station_id
-			) AS total_station_serial,
+			s.last_serial_number AS total_station_serial,
 			(
 				SELECT COUNT(*)
 				FROM print_jobs qcount
 				WHERE qcount.station_id = p.station_id
-				  AND qcount.status = 'QUEUED'
+				  AND qcount.status IN ('QUEUED', 'CALLED', 'PRINTING')
 			) AS queue_count
 		FROM print_jobs p
 		JOIN print_stations s
@@ -1699,36 +1660,75 @@ func (r *QueueRepository) GetJobFileByID(
 		return &file, nil
 	}
 
-	// If not found yet and fileID is a print_job ID, check if print_jobs has file record
-	queryJob := `
-		SELECT
-			p.id,
-			p.id,
-			COALESCE(p.file_name, 'document.pdf'),
-			COALESCE(p.stored_filename, ''),
-			COALESCE(p.storage_path, ''),
-			COALESCE(p.mime_type, 'application/pdf'),
-			COALESCE(p.file_size, 0),
-			p.created_at
-		FROM print_jobs p
-		WHERE p.id::text = $1
-		LIMIT 1
-	`
-	errJob := r.db.QueryRow(ctx, queryJob, fileID).Scan(
-		&file.ID,
-		&file.PrintJobID,
-		&file.OriginalName,
-		&file.StoredFilename,
-		&file.StoragePath,
-		&file.MimeType,
-		&file.FileSize,
-		&file.CreatedAt,
-	)
-	if errJob == nil && (file.StoredFilename != "" || file.StoragePath != "") {
-		return &file, nil
-	}
+	return nil, ErrJobNotFound
+}
 
-	return nil, errors.New("file not found")
+// GetStoragePathsForJob returns stored file paths attached to a print job.
+func (r *QueueRepository) GetStoragePathsForJob(
+	ctx context.Context,
+	jobID string,
+) ([]string, error) {
+	rows, err := r.db.Query(
+		ctx,
+		`SELECT storage_path FROM print_job_files WHERE print_job_id = $1`,
+		jobID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// CountFilesByStoragePath counts how many print_job_files rows still reference a disk path.
+func (r *QueueRepository) CountFilesByStoragePath(
+	ctx context.Context,
+	storagePath string,
+) (int, error) {
+	var count int
+	err := r.db.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM print_job_files WHERE storage_path = $1`,
+		storagePath,
+	).Scan(&count)
+	return count, err
+}
+
+// GetStationIDForWaiting resolves the owning station ID for either a waiting entry ID or print job ID.
+func (r *QueueRepository) GetStationIDForWaiting(
+	ctx context.Context,
+	waitingID string,
+) (string, error) {
+	var stationID string
+	err := r.db.QueryRow(
+		ctx,
+		`
+		SELECT pj.station_id
+		FROM waiting_list w
+		JOIN print_jobs pj ON pj.id = w.print_job_id
+		WHERE w.id = $1 OR w.print_job_id = $1
+		LIMIT 1
+		`,
+		waitingID,
+	).Scan(&stationID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNoWaitingEntry
+		}
+		return "", err
+	}
+	return stationID, nil
 }
 
 func (r *QueueRepository) GetStationSummary(ctx context.Context, stationID string) (*model.StationSummaryResponse, error) {
@@ -1739,7 +1739,7 @@ func (r *QueueRepository) GetStationSummary(ctx context.Context, stationID strin
 			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= CURRENT_DATE) AS today_printed,
 			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= NOW() - INTERVAL '7 days') AS week_printed,
 			COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= NOW() - INTERVAL '30 days') AS month_printed,
-			COUNT(*) FILTER (WHERE status = 'QUEUED') AS queue_count,
+			COUNT(*) FILTER (WHERE status IN ('QUEUED', 'CALLED', 'PRINTING')) AS queue_count,
 			COALESCE((
 				SELECT COUNT(*) 
 				FROM waiting_list w 
@@ -1847,6 +1847,11 @@ func (r *QueueRepository) ResendJob(
 		return nil, err
 	}
 
+	// Enforce ownership when original job belongs to an authenticated user
+	if origUserID != nil && *origUserID != userID {
+		return nil, ErrJobNotFound
+	}
+
 	// Fetch existing files
 	queryFiles := `
 		SELECT
@@ -1887,17 +1892,8 @@ func (r *QueueRepository) ResendJob(
 		effectiveUserID = &userID
 	}
 
-	// Calculate next serial number for this station
-	var nextSerial int
-	err = tx.QueryRow(
-		ctx,
-		`
-		SELECT COALESCE(MAX(serial_number), 0) + 1
-		FROM print_jobs
-		WHERE station_id = $1
-		`,
-		origJob.StationID,
-	).Scan(&nextSerial)
+	// Atomically allocate next serial number for this station
+	nextSerial, err := nextStationSerialTx(ctx, tx, origJob.StationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1981,13 +1977,22 @@ func (r *QueueRepository) ResendJob(
 		insertedFiles = append(insertedFiles, f)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-
 	if len(insertedFiles) > 0 {
 		newJob.FileName = &insertedFiles[0].OriginalName
 		newJob.Files = insertedFiles
+	}
+
+	// Delete the previous job so it is completely removed from queue/waiting/history (files cascade)
+	if _, err := tx.Exec(
+		ctx,
+		`DELETE FROM print_jobs WHERE id = $1`,
+		origJob.ID,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 
 	return &newJob, nil

@@ -12,11 +12,13 @@ import (
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
+	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
 )
 
 type AuthService struct {
 	userRepo       *repository.UserRepository
 	stationRepo    *repository.StationRepository
+	hub            *ws.Hub
 	jwtSecret      string
 	googleClientID string
 }
@@ -24,15 +26,31 @@ type AuthService struct {
 func NewAuthService(
 	userRepo *repository.UserRepository,
 	stationRepo *repository.StationRepository,
+	hub *ws.Hub,
 	jwtSecret string,
 	googleClientID string,
 ) *AuthService {
 	return &AuthService{
 		userRepo:       userRepo,
 		stationRepo:    stationRepo,
+		hub:            hub,
 		jwtSecret:      jwtSecret,
 		googleClientID: googleClientID,
 	}
+}
+
+func (s *AuthService) broadcastStationCreated(station *model.PrintStation) {
+	if s.hub == nil || station == nil {
+		return
+	}
+	s.hub.BroadcastAll(&model.WebSocketMessage{
+		Type: model.EventStationUpdated,
+		Data: map[string]any{
+			"station_id": station.ID,
+			"is_open":    station.IsOpen,
+			"name":       station.Name,
+		},
+	})
 }
 
 func (s *AuthService) Register(
@@ -87,7 +105,9 @@ func (s *AuthService) Register(
 		IsOpen:    true,
 		CreatedBy: user.ID,
 	}
-	_ = s.stationRepo.Create(ctx, station)
+	if err := s.stationRepo.Create(ctx, station); err == nil {
+		s.broadcastStationCreated(station)
+	}
 
 	token, err := s.generateToken(user)
 	if err != nil {
@@ -223,7 +243,9 @@ func (s *AuthService) GoogleLogin(
 				IsOpen:    true,
 				CreatedBy: newUser.ID,
 			}
-			_ = s.stationRepo.Create(ctx, gStation)
+			if err := s.stationRepo.Create(ctx, gStation); err == nil {
+				s.broadcastStationCreated(gStation)
+			}
 
 			user = newUser
 		} else {
@@ -256,7 +278,7 @@ func (s *AuthService) generateToken(
 		"sub":  user.ID,
 		"role": user.Role,
 		"iat":  time.Now().Unix(),
-		"exp":  time.Now().Add(24 * time.Hour).Unix(),
+		"exp":  time.Now().Add(7 * 24 * time.Hour).Unix(),
 	}
 
 	token := jwt.NewWithClaims(
@@ -275,20 +297,6 @@ func ExtractBearerToken(header string) (string, error) {
 	}
 
 	return parts[1], nil
-}
-
-func (s *AuthService) UpdateUserRole(
-	ctx context.Context,
-	userID string,
-	role model.UserRole,
-) error {
-	if role != model.RoleCustomer &&
-		role != model.RoleOperator &&
-		role != model.RoleAdmin {
-		return errors.New("invalid user role")
-	}
-
-	return s.userRepo.UpdateRole(ctx, userID, role)
 }
 
 func (s *AuthService) UpdateProfile(
@@ -399,8 +407,7 @@ func (s *AuthService) SwitchRole(
 	targetRole model.UserRole,
 ) (*model.AuthResponse, error) {
 	if targetRole != model.RoleCustomer &&
-		targetRole != model.RoleOperator &&
-		targetRole != model.RoleAdmin {
+		targetRole != model.RoleOperator {
 		return nil, errors.New("invalid user role")
 	}
 

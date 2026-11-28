@@ -23,7 +23,7 @@ interface Props {
 }
 
 export default function CustomerNavbar({ onSendClick }: Props) {
-  const { user, logout, updateSettings } = useAuth();
+  const { user, logout, updateSettings, switchRole } = useAuth();
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -107,6 +107,10 @@ export default function CustomerNavbar({ onSendClick }: Props) {
   async function handleSwitchToStation() {
     try {
       setSwitching(true);
+      await switchRole("OPERATOR");
+      navigate("/operator");
+    } catch (err) {
+      console.error("Failed to switch to station mode:", err);
       navigate("/operator");
     } finally {
       setSwitching(false);
@@ -117,18 +121,20 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
   // Generate avatar initial or image fallback
   const initial = user?.name ? user.name.charAt(0).toUpperCase() : "U";
+  const roleLabel = user?.role === "OPERATOR" ? "Printing Station" : "Customer";
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm relative">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-3 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
           {/* Brand / Logo */}
           <Link
             to="/customer"
-            className="flex items-center gap-2.5 text-2xl font-bold tracking-tight text-primary-700"
+            className="flex items-center gap-2 sm:gap-2.5 text-xl sm:text-2xl font-bold tracking-tight text-primary-700"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary-600 text-white shadow-sm shadow-primary-200">
-              <Printer size={22} />
+            <div className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl bg-primary-600 text-white shadow-sm shadow-primary-200">
+              <Printer size={20} className="sm:hidden" />
+              <Printer size={22} className="hidden sm:block" />
             </div>
             <span>PrintQ</span>
           </Link>
@@ -295,8 +301,8 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
                   {/* Mobile Dropdown Menu Drawer: opens flush right under navbar bottom border */}
                   {mobileMenuOpen && (
-                    <div className="absolute top-full right-0 w-72 rounded-bl-2xl border-b border-l border-slate-200/90 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150 z-50">
-                      {/* User Profile Info Header: Profile + Name & Mail below (Customer text removed) */}
+                    <div className="absolute top-full right-0 w-72 max-w-[calc(100vw-1rem)] rounded-bl-2xl border-b border-l border-slate-200/90 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150 z-50">
+                      {/* User Profile Info Header */}
                       <div className="flex items-center gap-3 border-b border-slate-100 px-3 py-2.5">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-primary-700 to-emerald-500 text-sm font-bold text-white shadow-sm">
                           {initial}
@@ -331,7 +337,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                           onClick={() => setMobileMenuOpen(false)}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 transition"
                         >
-                          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 shrink-0">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-50 text-primary-600 shrink-0">
                             <FileText size={16} />
                           </div>
                           <span className="font-semibold text-slate-900">My Jobs</span>
@@ -399,7 +405,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
       {/* Profile Modal - Clean read-only view of name and email */}
       {profileModalOpen && user && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200">
+          <div className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
@@ -431,8 +437,8 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                     <Mail size={13} className="shrink-0 text-slate-400" />
                     <span className="truncate">{user.email}</span>
                   </p>
-                  <span className="mt-1.5 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-[11px] font-bold text-primary-700">
-                    {user.role} ACCOUNT
+                  <span className="mt-1.5 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-2xs font-bold uppercase tracking-wider text-primary-700">
+                    {roleLabel}
                   </span>
                 </div>
               </div>

@@ -76,18 +76,12 @@ func SetupRouter(
 			protected.PATCH("/users/profile", userHandler.UpdateProfile)
 			protected.PATCH("/users/settings", userHandler.UpdateSettings)
 			protected.POST("/users/switch-mode", userHandler.SwitchMode)
-			protected.PATCH("/users/:id/role", middleware.RequireRole("ADMIN"), userHandler.UpdateRole)
 
-			// Stations (Management by any authenticated user for their own station)
+			// Stations (Management by any user for their own printing station)
 			protected.POST("/stations", stationHandler.Create)
 			protected.PATCH("/stations/:id", stationHandler.Update)
 
-			// Station Operators (Admin management)
-			protected.POST("/stations/:id/operators", middleware.RequireRole("ADMIN"), stationOperatorHandler.AddOperator)
-			protected.GET("/stations/:id/operators", middleware.RequireRole("ADMIN"), stationOperatorHandler.ListOperators)
-			protected.DELETE("/stations/:id/operators/:userId", middleware.RequireRole("ADMIN"), stationOperatorHandler.RemoveOperator)
-
-			// Operator Stations (Station discovery for logged in user)
+			// Printing Station Discovery (for logged-in user)
 			protected.GET("/operator/stations", stationOperatorHandler.GetAssignedStations)
 
 			// Print Jobs (Customer my jobs & claim guest jobs)

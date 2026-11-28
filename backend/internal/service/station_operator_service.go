@@ -2,70 +2,31 @@ package service
 
 import (
 	"context"
-	"errors"
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
+	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
 )
 
 type StationOperatorService struct {
 	stationRepo  *repository.StationRepository
 	userRepo     *repository.UserRepository
 	operatorRepo *repository.StationOperatorRepository
+	hub          *ws.Hub
 }
 
 func NewStationOperatorService(
 	stationRepo *repository.StationRepository,
 	userRepo *repository.UserRepository,
 	operatorRepo *repository.StationOperatorRepository,
+	hub *ws.Hub,
 ) *StationOperatorService {
 	return &StationOperatorService{
 		stationRepo:  stationRepo,
 		userRepo:     userRepo,
 		operatorRepo: operatorRepo,
+		hub:          hub,
 	}
-}
-
-func (s *StationOperatorService) AssignOperator(
-	ctx context.Context,
-	stationID string,
-	userID string,
-) error {
-	_, err := s.stationRepo.FindByID(ctx, stationID)
-	if err != nil {
-		return err
-	}
-
-	user, err := s.userRepo.FindByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-
-	if user.Role != model.RoleOperator {
-		return errors.New("user is not an operator")
-	}
-
-	return s.operatorRepo.AddOperator(ctx, stationID, userID)
-}
-
-func (s *StationOperatorService) RemoveOperator(
-	ctx context.Context,
-	stationID string,
-	userID string,
-) error {
-	return s.operatorRepo.RemoveOperator(ctx, stationID, userID)
-}
-
-func (s *StationOperatorService) ListOperators(
-	ctx context.Context,
-	stationID string,
-) ([]model.User, error) {
-	_, err := s.stationRepo.FindByID(ctx, stationID)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.operatorRepo.ListOperators(ctx, stationID)
 }
 
 func (s *StationOperatorService) GetAssignedStations(
@@ -93,6 +54,16 @@ func (s *StationOperatorService) GetAssignedStations(
 				CreatedBy: user.ID,
 			}
 			if err := s.stationRepo.Create(ctx, newStation); err == nil {
+				if s.hub != nil {
+					s.hub.BroadcastAll(&model.WebSocketMessage{
+						Type: model.EventStationUpdated,
+						Data: map[string]any{
+							"station_id": newStation.ID,
+							"is_open":    newStation.IsOpen,
+							"name":       newStation.Name,
+						},
+					})
+				}
 				return []model.PrintStation{*newStation}, nil
 			}
 		}

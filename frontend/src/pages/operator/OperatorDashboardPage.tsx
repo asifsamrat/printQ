@@ -28,12 +28,12 @@ import {
 
 import { useAuth } from "../../context/AuthContext";
 import { printDocumentDirectly } from "../../utils/directPrinter";
+import { getJobFileUrl } from "../../utils/apiConfig";
 import {
   getAssignedStations,
   getStationQueue,
   getStationWaitingList,
   getStationSummary,
-  callNextWaitingCustomer,
   startPrintingJob,
   completePrintingJob,
   markCustomerAbsent,
@@ -48,7 +48,7 @@ import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWe
 type NavTab = "queue" | "waiting" | "summary" | "settings" | "profile";
 
 export default function OperatorDashboardPage() {
-  const { user, logout, updateSettings } = useAuth();
+  const { user, logout, updateSettings, switchRole } = useAuth();
   const navigate = useNavigate();
 
   // Navigation tab state
@@ -134,7 +134,12 @@ export default function OperatorDashboardPage() {
   };
 
   // Switch to customer mode
-  const handleSwitchToCustomer = () => {
+  const handleSwitchToCustomer = async () => {
+    try {
+      await switchRole("CUSTOMER");
+    } catch (err) {
+      console.error("Failed to switch to customer mode:", err);
+    }
     navigate("/customer");
   };
 
@@ -196,6 +201,10 @@ export default function OperatorDashboardPage() {
 
   const handleWebSocketEvent = useCallback(
     (event: WebSocketEvent) => {
+      if (!station?.id) return;
+      const targetStationId = event.data?.station_id as string | undefined;
+      if (targetStationId && targetStationId !== station.id) return;
+
       if (
         event.type === "QUEUE_UPDATED" ||
         event.type === "WAITING_LIST_UPDATED" ||
@@ -203,9 +212,10 @@ export default function OperatorDashboardPage() {
         event.type === "JOB_PRINTING" ||
         event.type === "JOB_COMPLETED"
       ) {
-        if (station?.id) {
-          loadStationData(station.id);
-        }
+        loadStationData(station.id);
+      } else if (event.type === "STATION_UPDATED" && typeof event.data?.is_open === "boolean") {
+        setStationIsOpen(event.data.is_open);
+        setStation((prev) => (prev ? { ...prev, is_open: event.data.is_open } : prev));
       }
     },
     [station?.id, loadStationData]
@@ -216,22 +226,6 @@ export default function OperatorDashboardPage() {
     onEvent: handleWebSocketEvent,
     enabled: !!station?.id,
   });
-
-  // Waiting Queue Handlers
-  const handleCallWaiting = async () => {
-    if (!station) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      await callNextWaitingCustomer(station.id);
-      await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to call waiting customer:", err);
-      setError(err?.response?.data?.error || "Failed to call next waiting customer.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
 
   // Move job to Waiting list (customer absent / hold)
   const handleWaitJob = async (jobId: string) => {
@@ -249,16 +243,15 @@ export default function OperatorDashboardPage() {
     }
   };
 
-  // Helper to get file stream URL
-  const getFileUrl = (job: PrintJob, fileId?: string) => {
-    const targetFileId = fileId
-      ? fileId
-      : (job.files && job.files.length > 0 && job.files[0].id)
-        ? job.files[0].id
-        : job.id;
-    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
-    return `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
-  };
+  // Helper to resolve primary or specific file ID and stream URL
+  const resolveTargetFileId = (files?: { id?: string }[], fallbackId?: string, fileId?: string) =>
+    fileId || (files && files.length > 0 && files[0].id ? files[0].id : fallbackId || "");
+
+  const getFileUrl = (job: PrintJob, fileId?: string) =>
+    getJobFileUrl(resolveTargetFileId(job.files, job.id, fileId));
+
+  const getWaitingFileUrl = (entry: WaitingListEntry, fileId?: string) =>
+    getJobFileUrl(resolveTargetFileId(entry.files, entry.print_job_id, fileId));
 
   // Preview file in new tab
   const handlePreviewFile = (job: PrintJob, fileId?: string) => {
@@ -308,13 +301,7 @@ export default function OperatorDashboardPage() {
 
   // Preview waiting job file
   const handlePreviewWaitingFile = (entry: WaitingListEntry, fileId?: string) => {
-    const targetFileId = fileId
-      ? fileId
-      : entry.files && entry.files.length > 0 && entry.files[0].id
-        ? entry.files[0].id
-        : entry.print_job_id;
-    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
-    window.open(`${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`, "_blank");
+    window.open(getWaitingFileUrl(entry, fileId), "_blank");
   };
 
   // Print waiting job file
@@ -326,14 +313,7 @@ export default function OperatorDashboardPage() {
       await startPrintingJob(entry.print_job_id);
       await loadStationData(station.id);
 
-      const targetFileId = fileId
-        ? fileId
-        : entry.files && entry.files.length > 0 && entry.files[0].id
-          ? entry.files[0].id
-          : entry.print_job_id;
-      const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080/api/v1";
-      const fileUrl = `${apiBase}/print-jobs/files/${encodeURIComponent(targetFileId)}`;
-
+      const fileUrl = getWaitingFileUrl(entry, fileId);
       await printDocumentDirectly(fileUrl);
     } catch (err: any) {
       console.error("Failed to start printing waiting job:", err);
@@ -404,8 +384,8 @@ export default function OperatorDashboardPage() {
               <span>PrintQ</span>
             </Link>
 
-            <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-              Station Console
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-semibold text-primary-700 border border-primary-100">
+              Printing Station
             </span>
           </div>
 
@@ -425,8 +405,8 @@ export default function OperatorDashboardPage() {
                   <p className="text-xs font-bold text-slate-900 leading-tight">
                     {user?.name || "Station"}
                   </p>
-                  <p className="text-[11px] text-slate-500 lowercase leading-tight truncate max-w-[140px]">
-                    {user?.email || station?.name || "Printer Station"}
+                  <p className="text-2xs text-slate-500 lowercase leading-tight truncate max-w-[140px]">
+                    {user?.email || station?.name || "Printing Station"}
                   </p>
                 </div>
                 <ChevronDown size={14} className="text-slate-400" />
@@ -438,7 +418,7 @@ export default function OperatorDashboardPage() {
                   <div className="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-black/5">
                     <div className="border-b border-slate-100 px-3 py-2">
                       <p className="text-xs font-bold text-slate-900">{user?.name}</p>
-                      <p className="truncate text-[11px] text-slate-500">{user?.email}</p>
+                      <p className="truncate text-2xs text-slate-500">{user?.email}</p>
                     </div>
 
                     <button
@@ -510,7 +490,7 @@ export default function OperatorDashboardPage() {
                     className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs"
                     onClick={() => setMobileMenuOpen(false)}
                   />
-                  <div className="absolute top-full right-0 z-50 mt-2.5 w-72 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150">
+                  <div className="absolute top-full right-0 z-50 mt-2.5 w-72 max-w-[calc(100vw-1rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150">
                     {/* User Profile Header */}
                     <div className="flex items-center gap-3 border-b border-slate-100 px-2 py-2">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-700 text-sm font-bold text-white shadow-sm">
@@ -543,7 +523,7 @@ export default function OperatorDashboardPage() {
                           <ListOrdered size={16} className="text-primary-600" />
                           <span>Queue Documents</span>
                         </div>
-                        <span className="rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-bold text-primary-800">
+                        <span className="rounded-full bg-primary-100 px-2 py-0.5 text-2xs font-bold text-primary-800">
                           {queue.length}
                         </span>
                       </button>
@@ -563,7 +543,7 @@ export default function OperatorDashboardPage() {
                           <Clock size={16} className="text-amber-600" />
                           <span>Waiting Queue</span>
                         </div>
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-2xs font-bold text-amber-800">
                           {waitingList.length}
                         </span>
                       </button>
@@ -579,7 +559,7 @@ export default function OperatorDashboardPage() {
                           : "text-slate-700 hover:bg-slate-50"
                           }`}
                       >
-                        <BarChart3 size={16} className="text-blue-600" />
+                        <BarChart3 size={16} className="text-primary-600" />
                         <span>Overall Summary</span>
                       </button>
 
@@ -621,9 +601,9 @@ export default function OperatorDashboardPage() {
                           setMobileMenuOpen(false);
                           handleSwitchToCustomer();
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-primary-700 hover:bg-primary-50 transition"
                       >
-                        <ArrowRightLeft size={16} className="text-emerald-600" />
+                        <ArrowRightLeft size={16} className="text-primary-600" />
                         <span>Switch to Customer</span>
                       </button>
 
@@ -654,7 +634,7 @@ export default function OperatorDashboardPage() {
         {/* Left Navbar */}
         <aside className="w-60 shrink-0 hidden md:block">
           <div className="sticky top-20 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm space-y-1">
-            <div className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="px-3 py-2 text-2xs font-bold uppercase tracking-wider text-slate-400">
               Station Menu
             </div>
 
@@ -741,6 +721,31 @@ export default function OperatorDashboardPage() {
             </div>
           )}
 
+          {!loading && station && !stationIsOpen && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Clock size={16} className="shrink-0 text-amber-600" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-900">
+                    Your station is currently Offline (Closed)
+                  </p>
+                  <p className="text-2xs text-amber-700 mt-0.5">
+                    Customers see "Not delivered yet" for queued jobs until your station is open.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleOpenStatus}
+                disabled={actionLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 transition disabled:opacity-50 shrink-0"
+              >
+                <Power size={13} />
+                <span>Go Online</span>
+              </button>
+            </div>
+          )}
+
           {loading && (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
               Loading station data...
@@ -763,7 +768,7 @@ export default function OperatorDashboardPage() {
                       type="text"
                       value={searchIdQuery}
                       onChange={(e) => setSearchIdQuery(e.target.value)}
-                      placeholder="Search by ID (e.g. 5 or #5)..."
+                      placeholder="Search by ID..."
                       className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-100 transition"
                     />
                     {searchIdQuery && (
@@ -909,7 +914,7 @@ export default function OperatorDashboardPage() {
 
                                         {/* Individual Action Buttons: Wait, Print, Done (Only shown for first user under "Call Now" or during ID search) */}
                                         {showActionButtons && (
-                                          <div className="flex items-center gap-1.5 shrink-0">
+                                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                             {/* Wait Button */}
                                             <button
                                               type="button"
@@ -987,13 +992,13 @@ export default function OperatorDashboardPage() {
 
                   <div className="flex flex-wrap items-center gap-2.5">
                     {/* Search by ID input */}
-                    <div className="relative w-full sm:w-56">
+                    <div className="relative w-full sm:w-64">
                       <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                       <input
                         type="text"
                         value={searchWaitingIdQuery}
                         onChange={(e) => setSearchWaitingIdQuery(e.target.value)}
-                        placeholder="Search by ID (e.g. #5 or 5)..."
+                        placeholder="Search by ID..."
                         className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-100 shadow-xs"
                       />
                       {searchWaitingIdQuery && (
@@ -1006,16 +1011,6 @@ export default function OperatorDashboardPage() {
                         </button>
                       )}
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={handleCallWaiting}
-                      disabled={actionLoading || waitingList.length === 0}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-amber-700 disabled:opacity-50 transition w-full sm:w-auto shrink-0"
-                    >
-                      <Clock size={13} />
-                      <span>Call Waiting Customer</span>
-                    </button>
                   </div>
                 </div>
 
@@ -1121,7 +1116,7 @@ export default function OperatorDashboardPage() {
                                       </div>
 
                                       {/* Action Buttons: Print, Done, Remove */}
-                                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                                      <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0 self-end sm:self-auto">
                                         {/* Print Button */}
                                         <button
                                           type="button"
@@ -1197,49 +1192,49 @@ export default function OperatorDashboardPage() {
                   {/* Total Completed */}
                   <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3.5 sm:p-4">
                     <div className="flex items-center justify-between text-emerald-600">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Total Printed</span>
+                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Total Printed</span>
                       <CheckCircle2 size={16} className="shrink-0" />
                     </div>
                     <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{totalCompleted}</p>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500">Completed jobs</p>
+                    <p className="text-2xs text-slate-500">Completed jobs</p>
                   </div>
 
                   {/* Rejected / Missed */}
                   <div className="rounded-xl border border-rose-100 bg-rose-50/40 p-3.5 sm:p-4">
                     <div className="flex items-center justify-between text-rose-600">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Rejected / Failed</span>
+                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Rejected / Failed</span>
                       <XCircle size={16} className="shrink-0" />
                     </div>
                     <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{rejectedCount}</p>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500">Cancelled or failed</p>
+                    <p className="text-2xs text-slate-500">Cancelled or failed</p>
                   </div>
 
                   {/* Today Printed */}
                   <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-3.5 sm:p-4">
                     <div className="flex items-center justify-between text-blue-600">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Today</span>
+                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Today</span>
                       <Calendar size={16} className="shrink-0" />
                     </div>
                     <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{todayCount}</p>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500">Printed today</p>
+                    <p className="text-2xs text-slate-500">Printed today</p>
                   </div>
 
                   {/* Weekly & Monthly */}
                   <div className="rounded-xl border border-purple-100 bg-purple-50/40 p-3.5 sm:p-4">
                     <div className="flex items-center justify-between text-purple-600">
-                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider">Week / Month</span>
+                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Week / Month</span>
                       <Layers size={16} className="shrink-0" />
                     </div>
                     <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">
                       {weekCount} <span className="text-xs font-normal text-slate-400">/ {monthCount}</span>
                     </p>
-                    <p className="text-[10px] sm:text-[11px] text-slate-500">Last 7d / Last 30d</p>
+                    <p className="text-2xs text-slate-500">Last 7d / Last 30d</p>
                   </div>
                 </div>
 
                 {/* Additional Metrics Breakdown */}
                 <div className="mt-5 sm:mt-6 rounded-xl border border-slate-100 p-3.5 sm:p-4 bg-slate-50/50">
-                  <h4 className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-slate-600 mb-2 sm:mb-3">
+                  <h4 className="text-2xs sm:text-xs font-bold uppercase tracking-wider text-slate-600 mb-2 sm:mb-3">
                     Station Status Breakdown
                   </h4>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
@@ -1327,7 +1322,7 @@ export default function OperatorDashboardPage() {
                       <div className="flex items-center justify-between">
                         <div>
                           <p className="text-xs font-bold text-slate-800">Station Acceptance Status</p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-2xs text-slate-500">
                             {stationIsOpen ? "Station is currently OPEN for printing" : "Station is currently CLOSED (offline)"}
                           </p>
                         </div>
@@ -1338,7 +1333,7 @@ export default function OperatorDashboardPage() {
                           className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition shadow-xs ${stationIsOpen
                             ? "bg-emerald-600 text-white hover:bg-emerald-700"
                             : "bg-rose-600 text-white hover:bg-rose-700"
-                          }`}
+                            }`}
                         >
                           <Power size={13} />
                           <span>{stationIsOpen ? "Open" : "Closed"}</span>
@@ -1367,37 +1362,37 @@ export default function OperatorDashboardPage() {
             <div className="space-y-5">
               <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
                 <div className="border-b border-slate-100 pb-3">
-                  <h2 className="text-base font-bold text-slate-900">Operator Profile</h2>
+                  <h2 className="text-base font-bold text-slate-900">Printing Station Profile</h2>
                   <p className="text-xs text-slate-500">Account and printing station overview</p>
                 </div>
 
                 <div className="mt-5 space-y-4 text-xs">
                   <div className="flex items-center gap-3">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary-600 text-xl font-bold text-white shadow-md shadow-primary-200">
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary-600 text-xl font-bold text-white shadow-md shadow-primary-200">
                       {userInitial}
                     </div>
-                    <div>
-                      <p className="text-base font-bold text-slate-900">{user?.name}</p>
-                      <p className="text-slate-500">{user?.email}</p>
-                      <span className="mt-1 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-[11px] font-bold text-primary-700">
-                        {user?.role} ACCOUNT
+                    <div className="min-w-0">
+                      <p className="truncate text-base font-bold text-slate-900">{user?.name}</p>
+                      <p className="truncate text-slate-500">{user?.email}</p>
+                      <span className="mt-1 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-2xs font-bold text-primary-700">
+                        Printing Station Account
                       </span>
                     </div>
                   </div>
 
                   <div className="space-y-3 pt-2">
                     <div>
-                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                      <label className="block text-2xs font-bold uppercase tracking-wider text-slate-500 mb-1">
                         Full Name
                       </label>
                       <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
                         <User size={14} className="text-slate-400 shrink-0" />
-                        <span className="font-semibold">{user?.name}</span>
+                        <span className="font-semibold truncate">{user?.name}</span>
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                      <label className="block text-2xs font-bold uppercase tracking-wider text-slate-500 mb-1">
                         Email Address
                       </label>
                       <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">

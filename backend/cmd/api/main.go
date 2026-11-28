@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 
 	"github.com/asifsamrat/printQ/backend/internal/config"
@@ -21,8 +22,8 @@ func main() {
 	}
 	defer db.Close()
 
-	if err := database.RunMigrations(cfg.DatabaseURL); err != nil {
-		log.Printf("migration notice: %v", err)
+	if err := database.EnsureSchema(context.Background(), db); err != nil {
+		log.Fatalf("failed to ensure database schema: %v", err)
 	}
 
 	// Repositories
@@ -45,10 +46,10 @@ func main() {
 	fileStorageService := service.NewFileStorageService(storagePath)
 
 	// Services
-	authService := service.NewAuthService(userRepo, stationRepo, cfg.JWTSecret, cfg.GoogleClientID)
-	stationService := service.NewStationService(stationRepo)
-	stationOperatorService := service.NewStationOperatorService(stationRepo, userRepo, stationOperatorRepo)
-	printJobService := service.NewPrintJobService(queueRepo, stationRepo, fileStorageService, hub)
+	authService := service.NewAuthService(userRepo, stationRepo, hub, cfg.JWTSecret, cfg.GoogleClientID)
+	stationService := service.NewStationService(stationRepo, stationOperatorRepo, hub)
+	stationOperatorService := service.NewStationOperatorService(stationRepo, userRepo, stationOperatorRepo, hub)
+	printJobService := service.NewPrintJobService(queueRepo, stationRepo, stationOperatorRepo, fileStorageService, hub)
 	notificationService := service.NewNotificationService(notificationRepo)
 	wsTicketService := service.NewWebSocketTicketService(wsTicketRepo)
 

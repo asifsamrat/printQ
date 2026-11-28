@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
+	"github.com/asifsamrat/printQ/backend/internal/repository"
 	"github.com/asifsamrat/printQ/backend/internal/service"
 )
 
@@ -109,8 +111,18 @@ func (h *StationHandler) GetByID(c *gin.Context) {
 }
 
 func (h *StationHandler) Update(c *gin.Context) {
-
 	id := c.Param("id")
+
+	userIDValue, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	userID, ok := userIDValue.(string)
+	if !ok || userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+		return
+	}
 
 	var req model.UpdatePrintStationRequest
 
@@ -125,10 +137,19 @@ func (h *StationHandler) Update(c *gin.Context) {
 	station, err := h.service.Update(
 		c.Request.Context(),
 		id,
+		userID,
 		req,
 	)
 
 	if err != nil {
+		if errors.Is(err, service.ErrStationForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, repository.ErrStationNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})

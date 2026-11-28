@@ -107,3 +107,10 @@ func (h *Hub) SendToStation(stationID string, msg *model.WebSocketMessage) {
 	h.Broadcast <- msg
 }
 
+// BroadcastAll sends an event to every connected WebSocket client (customers and stations).
+func (h *Hub) BroadcastAll(msg *model.WebSocketMessage) {
+	msg.UserID = ""
+	msg.StationID = ""
+	h.Broadcast <- msg
+}
+

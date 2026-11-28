@@ -20,11 +20,10 @@ type PrintJobTrackingResponse struct {
 	SerialNumber  *int                   `json:"serial_number,omitempty"`
 	WaitingNumber *int           `json:"waiting_number,omitempty"`
 	Status        PrintJobStatus `json:"status"`
-	QueuePosition *int           `json:"queue_position,omitempty"`
-	QueueCount    *int           `json:"queue_count,omitempty"`
-	LastFinishedSerial *int      `json:"last_finished_serial,omitempty"`
-	CurrentStationSerial *int    `json:"current_station_serial,omitempty"`
-	TotalStationSerial   *int    `json:"total_station_serial,omitempty"`
+	QueuePosition      *int `json:"queue_position,omitempty"`
+	QueueCount         *int `json:"queue_count,omitempty"`
+	LastFinishedSerial *int `json:"last_finished_serial,omitempty"`
+	TotalStationSerial *int `json:"total_station_serial,omitempty"`
 
 	Copies      int       `json:"copies"`
 	ColorMode   ColorMode `json:"color_mode"`

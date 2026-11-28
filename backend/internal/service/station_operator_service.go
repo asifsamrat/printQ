@@ -42,28 +42,7 @@ func (s *StationOperatorService) GetAssignedStations(
 	if len(stations) == 0 {
 		user, err := s.userRepo.FindByID(ctx, userID)
 		if err == nil && user != nil {
-			addr := "Main Station"
-			if user.Email != nil && *user.Email != "" {
-				addr = *user.Email
-			}
-			newStation := &model.PrintStation{
-				Name:      user.Name,
-				Address:   addr,
-				Phone:     user.Phone,
-				IsOpen:    true,
-				CreatedBy: user.ID,
-			}
-			if err := s.stationRepo.Create(ctx, newStation); err == nil {
-				if s.hub != nil {
-					s.hub.BroadcastAll(&model.WebSocketMessage{
-						Type: model.EventStationUpdated,
-						Data: map[string]any{
-							"station_id": newStation.ID,
-							"is_open":    newStation.IsOpen,
-							"name":       newStation.Name,
-						},
-					})
-				}
+			if newStation, err := createUserDefaultStation(ctx, s.stationRepo, s.hub, user); err == nil {
 				return []model.PrintStation{*newStation}, nil
 			}
 		}

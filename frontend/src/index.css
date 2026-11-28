@@ -27,3 +27,9 @@ body {
   letter-spacing: -0.011em;
   overscroll-behavior-y: none;
 }
+
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

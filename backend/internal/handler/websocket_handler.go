@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
 	"github.com/asifsamrat/printQ/backend/internal/repository"
@@ -58,6 +59,10 @@ func (h *WebSocketHandler) HandleConnection(c *gin.Context) {
 	stationID := c.Query("station_id")
 
 	if stationID != "" {
+		if _, parseErr := uuid.Parse(stationID); parseErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid station_id"})
+			return
+		}
 		assigned, err := h.operatorRepo.IsOperatorAssigned(
 			c.Request.Context(),
 			stationID,

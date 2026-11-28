@@ -29,6 +29,9 @@ func (r *WebSocketTicketRepository) Create(
 	tokenHash string,
 	expiresAt time.Time,
 ) error {
+	// Opportunistically purge expired tickets so the table stays bounded.
+	_, _ = r.db.Exec(ctx, `DELETE FROM websocket_tickets WHERE expires_at <= NOW()`)
+
 	query := `
 		INSERT INTO websocket_tickets (
 			user_id,

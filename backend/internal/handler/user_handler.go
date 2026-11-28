@@ -27,11 +27,6 @@ type SwitchModeRequest struct {
 	Role model.UserRole `json:"role" binding:"required"`
 }
 
-type UpdateProfileRequest struct {
-	Name string         `json:"name" binding:"required"`
-	Role model.UserRole `json:"role" binding:"required"`
-}
-
 type UpdateSettingsRequest struct {
 	Name            string `json:"name" binding:"required"`
 	CurrentPassword string `json:"current_password"`
@@ -39,15 +34,8 @@ type UpdateSettingsRequest struct {
 }
 
 func (h *UserHandler) UpdateSettings(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
@@ -66,44 +54,9 @@ func (h *UserHandler) UpdateSettings(c *gin.Context) {
 	c.JSON(http.StatusOK, authResp)
 }
 
-func (h *UserHandler) UpdateProfile(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
-		return
-	}
-
-	var req UpdateProfileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name and role are required"})
-		return
-	}
-
-	authResp, err := h.authService.UpdateProfile(c.Request.Context(), userID, req.Name, req.Role)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	c.JSON(http.StatusOK, authResp)
-}
-
 func (h *UserHandler) SwitchMode(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
@@ -123,19 +76,18 @@ func (h *UserHandler) SwitchMode(c *gin.Context) {
 }
 
 func (h *UserHandler) Me(c *gin.Context) {
-	userID, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
-	user, err := h.userRepo.FindByID(c.Request.Context(), userID.(string))
+	user, err := h.userRepo.FindByID(c.Request.Context(), userID)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch user"})
+		respondInternalError(c, "failed to fetch user", err)
 		return
 	}
 

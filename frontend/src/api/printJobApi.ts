@@ -5,6 +5,10 @@ import type {
 } from "../types/printJob";
 import type { PrintJobTracking } from "../types/printJobTracking";
 
+export interface PrintJobHistoryResponse {
+  jobs: PrintJobTracking[];
+}
+
 export async function createPrintJob(
   data: CreatePrintJobRequest
 ): Promise<PrintJob> {
@@ -20,13 +24,9 @@ export async function createPrintJob(
     formData.append("total_pages", String(data.total_pages));
   }
 
-  if (data.files && data.files.length > 0) {
-    data.files.forEach((f) => {
-      formData.append("files", f);
-    });
-  } else if (data.file) {
-    formData.append("files", data.file);
-  }
+  data.files.forEach((f) => {
+    formData.append("files", f);
+  });
 
   const response = await api.post<{ job: PrintJob } | PrintJob>(
     "/print-jobs",
@@ -39,35 +39,21 @@ export async function createPrintJob(
   return response.data;
 }
 
-export async function getPrintJob(
-  jobId: string
-): Promise<PrintJobTracking> {
-  const response = await api.get<PrintJobTracking>(
-    `/print-jobs/${jobId}/tracking`
-  );
-
-  return response.data;
-}
-
-export interface PrintJobHistoryResponse {
-  jobs: PrintJobTracking[];
-}
-
 export async function getMyPrintJobs(
   limit = 20,
   offset = 0
 ): Promise<PrintJobHistoryResponse> {
   const response = await api.get<PrintJobHistoryResponse>(
     "/print-jobs/me",
-    {
-      params: { limit, offset },
-    }
+    { params: { limit, offset } }
   );
 
   return response.data;
 }
 
-export async function claimPrintJobs(jobIds: string[]): Promise<{ message: string; claimed: number }> {
+export async function claimPrintJobs(
+  jobIds: string[]
+): Promise<{ message: string; claimed: number }> {
   const response = await api.post<{ message: string; claimed: number }>(
     "/print-jobs/claim",
     { job_ids: jobIds }
@@ -75,14 +61,39 @@ export async function claimPrintJobs(jobIds: string[]): Promise<{ message: strin
   return response.data;
 }
 
-export async function resendPrintJob(jobId: string): Promise<{ message: string; job: PrintJob }> {
+export async function resendPrintJob(
+  jobId: string
+): Promise<{ message: string; job: PrintJob }> {
   const response = await api.post<{ message: string; job: PrintJob }>(
     `/print-jobs/${jobId}/resend`
   );
   return response.data;
 }
 
-export async function deletePrintJob(jobId: string): Promise<{ message: string }> {
+export async function addFilesToPrintJob(
+  jobId: string,
+  files: File[]
+): Promise<{ message: string; files: any[] }> {
+  const formData = new FormData();
+  files.forEach((file) => {
+    formData.append("files", file);
+  });
+
+  const response = await api.post<{ message: string; files: any[] }>(
+    `/print-jobs/${jobId}/files`,
+    formData,
+    {
+      headers: {
+        "Content-Type": "multipart/form-data",
+      },
+    }
+  );
+  return response.data;
+}
+
+export async function deletePrintJob(
+  jobId: string
+): Promise<{ message: string }> {
   const response = await api.delete<{ message: string }>(`/print-jobs/${jobId}`);
   return response.data;
 }

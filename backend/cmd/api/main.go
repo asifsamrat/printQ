@@ -15,6 +15,12 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if cfg.DatabaseURL == "" {
+		log.Fatal("DATABASE_URL is required")
+	}
+	if cfg.JWTSecret == "" {
+		log.Fatal("JWT_SECRET is required")
+	}
 
 	db, err := database.Connect(cfg.DatabaseURL)
 	if err != nil {
@@ -39,11 +45,7 @@ func main() {
 	go hub.Run()
 
 	// Storage Service
-	storagePath := cfg.StoragePath
-	if storagePath == "" {
-		storagePath = "./storage/uploads"
-	}
-	fileStorageService := service.NewFileStorageService(storagePath)
+	fileStorageService := service.NewFileStorageService(cfg.StoragePath)
 
 	// Services
 	authService := service.NewAuthService(userRepo, stationRepo, hub, cfg.JWTSecret, cfg.GoogleClientID)

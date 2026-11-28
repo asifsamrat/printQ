@@ -18,8 +18,7 @@ export interface CreatePrintJobRequest {
   paper_size: PaperSize;
   double_sided: boolean;
   total_pages?: number;
-  file?: File;
-  files?: File[];
+  files: File[];
 }
 
 export interface PrintJobItemFile {

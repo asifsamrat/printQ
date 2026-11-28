@@ -30,11 +30,11 @@ func NewStationService(
 	}
 }
 
-func (s *StationService) broadcastStationUpdate(station *model.PrintStation) {
-	if s.hub == nil || station == nil {
+func broadcastStationUpdated(hub *ws.Hub, station *model.PrintStation) {
+	if hub == nil || station == nil {
 		return
 	}
-	s.hub.BroadcastAll(&model.WebSocketMessage{
+	hub.BroadcastAll(&model.WebSocketMessage{
 		Type: model.EventStationUpdated,
 		Data: map[string]any{
 			"station_id": station.ID,
@@ -42,6 +42,30 @@ func (s *StationService) broadcastStationUpdate(station *model.PrintStation) {
 			"name":       station.Name,
 		},
 	})
+}
+
+func createUserDefaultStation(
+	ctx context.Context,
+	stationRepo *repository.StationRepository,
+	hub *ws.Hub,
+	user *model.User,
+) (*model.PrintStation, error) {
+	address := "Main Station"
+	if user.Email != nil && strings.TrimSpace(*user.Email) != "" {
+		address = strings.TrimSpace(*user.Email)
+	}
+	station := &model.PrintStation{
+		Name:      user.Name,
+		Address:   address,
+		Phone:     user.Phone,
+		IsOpen:    true,
+		CreatedBy: user.ID,
+	}
+	if err := stationRepo.Create(ctx, station); err != nil {
+		return nil, err
+	}
+	broadcastStationUpdated(hub, station)
+	return station, nil
 }
 
 func (s *StationService) Create(
@@ -88,7 +112,7 @@ func (s *StationService) Create(
 		return nil, err
 	}
 
-	s.broadcastStationUpdate(station)
+	broadcastStationUpdated(s.hub, station)
 	return station, nil
 }
 
@@ -152,6 +176,6 @@ func (s *StationService) Update(
 		return nil, err
 	}
 
-	s.broadcastStationUpdate(station)
+	broadcastStationUpdated(s.hub, station)
 	return station, nil
 }

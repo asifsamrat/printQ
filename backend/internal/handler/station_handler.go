@@ -15,132 +15,78 @@ type StationHandler struct {
 	service *service.StationService
 }
 
-func NewStationHandler(
-	service *service.StationService,
-) *StationHandler {
-	return &StationHandler{
-		service: service,
-	}
+func NewStationHandler(service *service.StationService) *StationHandler {
+	return &StationHandler{service: service}
 }
 
 func (h *StationHandler) Create(c *gin.Context) {
+	userID, ok := requireUserID(c)
+	if !ok {
+		return
+	}
 
 	var req model.CreatePrintStationRequest
-
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "invalid request",
-			"details": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
 		return
 	}
 
-	userIDValue, exists := c.Get("user_id")
-
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "unauthorized",
-		})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "invalid user identity",
-		})
-		return
-	}
-
-	station, err := h.service.Create(
-		c.Request.Context(),
-		userID,
-		req,
-	)
-
+	station, err := h.service.Create(c.Request.Context(), userID, req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{
-		"station": station,
-	})
+	c.JSON(http.StatusCreated, gin.H{"station": station})
 }
 
 func (h *StationHandler) GetAll(c *gin.Context) {
-
-	stations, err := h.service.GetAll(
-		c.Request.Context(),
-	)
-
+	stations, err := h.service.GetAll(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to fetch print stations", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"stations": stations,
-	})
+	c.JSON(http.StatusOK, gin.H{"stations": stations})
 }
 
 func (h *StationHandler) GetByID(c *gin.Context) {
-
-	id := c.Param("id")
-
-	station, err := h.service.GetByID(
-		c.Request.Context(),
-		id,
-	)
-
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "print station not found",
-		})
+	id, ok := requireUUIDParam(c, "id", "station id")
+	if !ok {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"station": station,
-	})
+	station, err := h.service.GetByID(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, repository.ErrStationNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "print station not found"})
+			return
+		}
+		respondInternalError(c, "failed to fetch print station", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"station": station})
 }
 
 func (h *StationHandler) Update(c *gin.Context) {
-	id := c.Param("id")
-
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+	id, ok := requireUUIDParam(c, "id", "station id")
+	if !ok {
 		return
 	}
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
 	var req model.UpdatePrintStationRequest
-
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "invalid request",
-			"details": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
 		return
 	}
 
-	station, err := h.service.Update(
-		c.Request.Context(),
-		id,
-		userID,
-		req,
-	)
-
+	station, err := h.service.Update(c.Request.Context(), id, userID, req)
 	if err != nil {
 		if errors.Is(err, service.ErrStationForbidden) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -150,13 +96,9 @@ func (h *StationHandler) Update(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"station": station,
-	})
+	c.JSON(http.StatusOK, gin.H{"station": station})
 }

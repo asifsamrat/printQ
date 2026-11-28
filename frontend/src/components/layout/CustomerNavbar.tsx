@@ -165,7 +165,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
               <div className="flex items-center gap-1 sm:gap-2">
                 <Link
                   to="/register"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 shadow-xs"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 shadow-sm"
                 >
                   Sign Up
                 </Link>
@@ -200,7 +200,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
                     {/* Desktop Dropdown popup */}
                     {dropdownOpen && (
-                      <div className="absolute right-0 mt-2 w-64 origin-top-right rounded-2xl border border-slate-200 bg-white p-2 shadow-xl ring-1 ring-black/5 animate-in fade-in zoom-in-95 duration-100 z-50">
+                      <div className="absolute right-0 mt-2 w-64 origin-top-right rounded-2xl border border-slate-200 bg-white p-2 shadow-xl ring-1 ring-black/5 z-50">
                         {/* Profile + Name & Mail below */}
                         <div className="flex items-center gap-2.5 border-b border-slate-100 px-3 py-2.5">
                           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-primary-700 to-emerald-500 text-sm font-bold text-white shadow-sm">
@@ -301,7 +301,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
                   {/* Mobile Dropdown Menu Drawer: opens flush right under navbar bottom border */}
                   {mobileMenuOpen && (
-                    <div className="absolute top-full right-0 w-72 max-w-[calc(100vw-1rem)] rounded-bl-2xl border-b border-l border-slate-200/90 bg-white p-3 shadow-2xl animate-in fade-in slide-in-from-top-1 duration-150 z-50">
+                    <div className="absolute top-full right-0 w-72 max-w-[calc(100vw-1rem)] rounded-bl-2xl border-b border-l border-slate-200/90 bg-white p-3 shadow-2xl z-50">
                       {/* User Profile Info Header */}
                       <div className="flex items-center gap-3 border-b border-slate-100 px-3 py-2.5">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-primary-700 to-emerald-500 text-sm font-bold text-white shadow-sm">
@@ -404,8 +404,8 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
       {/* Profile Modal - Clean read-only view of name and email */}
       {profileModalOpen && user && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
@@ -494,8 +494,8 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
       {/* Settings Modal - Rendered outside header at screen center */}
       {settingsModalOpen && user && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">

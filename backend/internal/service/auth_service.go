@@ -39,50 +39,46 @@ func NewAuthService(
 	}
 }
 
-func (s *AuthService) broadcastStationCreated(station *model.PrintStation) {
-	if s.hub == nil || station == nil {
-		return
+func (s *AuthService) authResponseForUser(user *model.User) (*model.AuthResponse, error) {
+	token, err := s.generateToken(user)
+	if err != nil {
+		return nil, err
 	}
-	s.hub.BroadcastAll(&model.WebSocketMessage{
-		Type: model.EventStationUpdated,
-		Data: map[string]any{
-			"station_id": station.ID,
-			"is_open":    station.IsOpen,
-			"name":       station.Name,
-		},
-	})
+	sanitized := *user
+	sanitized.PasswordHash = ""
+	return &model.AuthResponse{
+		User:        sanitized,
+		AccessToken: token,
+	}, nil
 }
 
 func (s *AuthService) Register(
 	ctx context.Context,
 	req model.RegisterRequest,
 ) (*model.AuthResponse, error) {
-
 	if req.Email == "" && req.Phone == "" {
 		return nil, errors.New("email or phone is required")
 	}
 
-	passwordHash, err := bcrypt.GenerateFromPassword(
-		[]byte(req.Password),
-		bcrypt.DefaultCost,
-	)
-
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
 
 	var email *string
-	if req.Email != "" {
-		email = &req.Email
+	if strings.TrimSpace(req.Email) != "" {
+		val := strings.TrimSpace(req.Email)
+		email = &val
 	}
 
 	var phone *string
-	if req.Phone != "" {
-		phone = &req.Phone
+	if strings.TrimSpace(req.Phone) != "" {
+		val := strings.TrimSpace(req.Phone)
+		phone = &val
 	}
 
 	user := &model.User{
-		Name:         req.Name,
+		Name:         strings.TrimSpace(req.Name),
 		Email:        email,
 		Phone:        phone,
 		PasswordHash: string(passwordHash),
@@ -93,45 +89,15 @@ func (s *AuthService) Register(
 		return nil, err
 	}
 
-	// Automatically create a Print Station for this user
-	address := "Main Station"
-	if user.Email != nil && *user.Email != "" {
-		address = *user.Email
-	}
-	station := &model.PrintStation{
-		Name:      user.Name,
-		Address:   address,
-		Phone:     user.Phone,
-		IsOpen:    true,
-		CreatedBy: user.ID,
-	}
-	if err := s.stationRepo.Create(ctx, station); err == nil {
-		s.broadcastStationCreated(station)
-	}
-
-	token, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: token,
-	}, nil
+	_, _ = createUserDefaultStation(ctx, s.stationRepo, s.hub, user)
+	return s.authResponseForUser(user)
 }
 
 func (s *AuthService) Login(
 	ctx context.Context,
 	req model.LoginRequest,
 ) (*model.AuthResponse, error) {
-
-	user, err := s.userRepo.FindByIdentifier(
-		ctx,
-		req.Identifier,
-	)
-
+	user, err := s.userRepo.FindByIdentifier(ctx, strings.TrimSpace(req.Identifier))
 	if err != nil {
 		return nil, errors.New("invalid credentials")
 	}
@@ -140,26 +106,11 @@ func (s *AuthService) Login(
 		return nil, errors.New("user account is disabled")
 	}
 
-	err = bcrypt.CompareHashAndPassword(
-		[]byte(user.PasswordHash),
-		[]byte(req.Password),
-	)
-
-	if err != nil {
+	if err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		return nil, errors.New("invalid credentials")
 	}
 
-	token, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: token,
-	}, nil
+	return s.authResponseForUser(user)
 }
 
 type GoogleClaims struct {
@@ -176,98 +127,51 @@ func (s *AuthService) GoogleLogin(
 	ctx context.Context,
 	credential string,
 ) (*model.AuthResponse, error) {
-	// Parse Google JWT unverified first to get claims (standard OpenID Connect format)
-	token, _, err := new(jwt.Parser).ParseUnverified(credential, &GoogleClaims{})
+	claims, err := verifyGoogleOrFirebaseToken(ctx, credential, s.googleClientID)
 	if err != nil {
-		return nil, errors.New("invalid google token format")
-	}
-
-	claims, ok := token.Claims.(*GoogleClaims)
-	if !ok || claims.Email == "" {
-		return nil, errors.New("invalid google token claims")
-	}
-
-	// Verify audience matches configured Google Client ID or Firebase Project ID
-	if s.googleClientID != "" {
-		audMatched := false
-		for _, aud := range claims.Audience {
-			if aud == s.googleClientID || aud == "printq-d29a6" {
-				audMatched = true
-				break
-			}
-		}
-		if !audMatched {
-			return nil, errors.New("google client ID mismatch")
-		}
-	}
-
-	// Verify token is not expired
-	if claims.ExpiresAt != nil && claims.ExpiresAt.Time.Before(time.Now()) {
-		return nil, errors.New("google token has expired")
+		return nil, err
 	}
 
 	// Find user by email or create new account
 	user, err := s.userRepo.FindByEmail(ctx, claims.Email)
 	if err != nil {
-		if errors.Is(err, repository.ErrUserNotFound) {
-			name := claims.Name
-			if name == "" {
-				name = strings.Split(claims.Email, "@")[0]
-			}
-
-			// Generate random password hash for OAuth accounts
-			randomPassword := fmt.Sprintf("oauth_%d_%s", time.Now().UnixNano(), claims.Email)
-			hash, err := bcrypt.GenerateFromPassword([]byte(randomPassword), bcrypt.DefaultCost)
-			if err != nil {
-				return nil, fmt.Errorf("generate hash: %w", err)
-			}
-
-			emailStr := claims.Email
-			newUser := &model.User{
-				Name:         name,
-				Email:        &emailStr,
-				PasswordHash: string(hash),
-				Role:         model.RoleCustomer,
-			}
-
-			if err := s.userRepo.Create(ctx, newUser); err != nil {
-				return nil, fmt.Errorf("create google user: %w", err)
-			}
-
-			// Automatically create a Print Station for Google OAuth user
-			gAddress := claims.Email
-			gStation := &model.PrintStation{
-				Name:      newUser.Name,
-				Address:   gAddress,
-				Phone:     newUser.Phone,
-				IsOpen:    true,
-				CreatedBy: newUser.ID,
-			}
-			if err := s.stationRepo.Create(ctx, gStation); err == nil {
-				s.broadcastStationCreated(gStation)
-			}
-
-			user = newUser
-		} else {
+		if !errors.Is(err, repository.ErrUserNotFound) {
 			return nil, err
 		}
+
+		name := strings.TrimSpace(claims.Name)
+		if name == "" {
+			name = strings.Split(claims.Email, "@")[0]
+		}
+
+		// Generate random password hash for OAuth accounts
+		randomPassword := fmt.Sprintf("oauth_%d_%s", time.Now().UnixNano(), claims.Email)
+		hash, err := bcrypt.GenerateFromPassword([]byte(randomPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, fmt.Errorf("generate hash: %w", err)
+		}
+
+		emailStr := claims.Email
+		newUser := &model.User{
+			Name:         name,
+			Email:        &emailStr,
+			PasswordHash: string(hash),
+			Role:         model.RoleCustomer,
+		}
+
+		if err := s.userRepo.Create(ctx, newUser); err != nil {
+			return nil, fmt.Errorf("create google user: %w", err)
+		}
+
+		_, _ = createUserDefaultStation(ctx, s.stationRepo, s.hub, newUser)
+		user = newUser
 	}
 
 	if !user.IsActive {
 		return nil, errors.New("user account is disabled")
 	}
 
-	jwtToken, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: jwtToken,
-	}, nil
+	return s.authResponseForUser(user)
 }
 
 func (s *AuthService) generateToken(
@@ -299,45 +203,6 @@ func ExtractBearerToken(header string) (string, error) {
 	return parts[1], nil
 }
 
-func (s *AuthService) UpdateProfile(
-	ctx context.Context,
-	userID string,
-	name string,
-	role model.UserRole,
-) (*model.AuthResponse, error) {
-	trimmedName := strings.TrimSpace(name)
-	if trimmedName == "" {
-		return nil, errors.New("name cannot be empty")
-	}
-
-	if role != model.RoleCustomer && role != model.RoleOperator {
-		role = model.RoleCustomer
-	}
-
-	user, err := s.userRepo.FindByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.userRepo.UpdateProfile(ctx, userID, trimmedName, role); err != nil {
-		return nil, err
-	}
-
-	user.Name = trimmedName
-	user.Role = role
-
-	token, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: token,
-	}, nil
-}
-
 func (s *AuthService) UpdateSettings(
 	ctx context.Context,
 	userID string,
@@ -346,8 +211,8 @@ func (s *AuthService) UpdateSettings(
 	newPassword string,
 ) (*model.AuthResponse, error) {
 	trimmedName := strings.TrimSpace(name)
-	if trimmedName == "" {
-		return nil, errors.New("name cannot be empty")
+	if len(trimmedName) < 2 || len(trimmedName) > 100 {
+		return nil, errors.New("name must be between 2 and 100 characters")
 	}
 
 	user, err := s.userRepo.FindByID(ctx, userID)
@@ -357,17 +222,15 @@ func (s *AuthService) UpdateSettings(
 
 	trimmedNewPassword := strings.TrimSpace(newPassword)
 	if trimmedNewPassword != "" {
-		if len(trimmedNewPassword) < 6 {
-			return nil, errors.New("new password must be at least 6 characters")
+		if len(trimmedNewPassword) < 8 {
+			return nil, errors.New("new password must be at least 8 characters")
 		}
 
-		// If user already has a password hash, require current password verification
 		if user.PasswordHash != "" {
 			if currentPassword == "" {
 				return nil, errors.New("current password is required to set a new password")
 			}
-			err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(currentPassword))
-			if err != nil {
+			if err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(currentPassword)); err != nil {
 				return nil, errors.New("current password does not match")
 			}
 		}
@@ -389,16 +252,7 @@ func (s *AuthService) UpdateSettings(
 		user.Name = trimmedName
 	}
 
-	token, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: token,
-	}, nil
+	return s.authResponseForUser(user)
 }
 
 func (s *AuthService) SwitchRole(
@@ -406,8 +260,7 @@ func (s *AuthService) SwitchRole(
 	userID string,
 	targetRole model.UserRole,
 ) (*model.AuthResponse, error) {
-	if targetRole != model.RoleCustomer &&
-		targetRole != model.RoleOperator {
+	if targetRole != model.RoleCustomer && targetRole != model.RoleOperator {
 		return nil, errors.New("invalid user role")
 	}
 
@@ -423,14 +276,5 @@ func (s *AuthService) SwitchRole(
 		user.Role = targetRole
 	}
 
-	token, err := s.generateToken(user)
-	if err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = ""
-	return &model.AuthResponse{
-		User:        *user,
-		AccessToken: token,
-	}, nil
+	return s.authResponseForUser(user)
 }

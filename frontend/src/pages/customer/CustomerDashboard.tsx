@@ -35,6 +35,7 @@ export default function CustomerDashboard() {
   const [searchParams] = useSearchParams();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
   const [highlightSearch, setHighlightSearch] = useState(false);
 
   // Stations & Search
@@ -150,6 +151,19 @@ export default function CustomerDashboard() {
   useEffect(() => {
     loadStations();
   }, [loadStations]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
   useEffect(() => {
     const handleFocus = () => {
@@ -331,7 +345,7 @@ export default function CustomerDashboard() {
                   </label>
 
                   {/* Search input with dynamic popup suggestions and right-side Saved shortcut */}
-                  <div className="relative mb-2 flex items-center gap-2">
+                  <div ref={searchContainerRef} className="relative mb-2 flex items-center gap-2">
                     <div className="relative min-w-0 flex-1">
                       <Search size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors ${highlightSearch ? "text-primary-600" : "text-slate-400"}`} />
                       <input
@@ -426,10 +440,17 @@ export default function CustomerDashboard() {
 
                                 <div className="flex items-center gap-2 shrink-0 ml-2">
                                   <span
-                                    className={`rounded-full px-2 py-0.5 text-2xs font-bold ${
-                                      st.is_open ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-bold ${
+                                      st.is_open
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                        : "border-slate-200 bg-slate-100 text-slate-500"
                                     }`}
                                   >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${
+                                        st.is_open ? "bg-emerald-500" : "bg-slate-400"
+                                      }`}
+                                    />
                                     {st.is_open ? "Online" : "Offline"}
                                   </span>
                                   {isSelected && <Check size={14} className="text-primary-600 font-bold" />}
@@ -447,7 +468,23 @@ export default function CustomerDashboard() {
                 {selectedStation && (
                   <div className="rounded-xl border border-primary-200 bg-primary-50/40 p-3.5 text-xs text-slate-700">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-primary-800">Target Station</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-primary-800">Target Station</span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-bold ${
+                            selectedStation.is_open
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : "border-amber-200 bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              selectedStation.is_open ? "bg-emerald-500" : "bg-amber-500"
+                            }`}
+                          />
+                          {selectedStation.is_open ? "Online" : "Offline"}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={(e) => toggleSaveStation(selectedStation.id, e)}
@@ -523,7 +560,7 @@ export default function CustomerDashboard() {
                           <div
                             key={`${singleFile.name}-${index}`}
                             onClick={() => handleOpenFilePreview(singleFile)}
-                            className="group flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 transition hover:border-primary-400 hover:bg-slate-50/80 shadow-xs"
+                            className="group flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 transition hover:border-primary-400 hover:bg-slate-50/80 shadow-sm"
                           >
                             <div className="flex items-center gap-2.5 min-w-0 flex-1">
                               <FileFormatIcon fileName={singleFile.name} />

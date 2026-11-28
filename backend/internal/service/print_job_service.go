@@ -6,10 +6,14 @@ import (
 	"mime/multipart"
 	"os"
 
+	"github.com/google/uuid"
+
 	"github.com/asifsamrat/printQ/backend/internal/model"
 	"github.com/asifsamrat/printQ/backend/internal/repository"
 	ws "github.com/asifsamrat/printQ/backend/internal/websocket"
 )
+
+const maxFilesPerJob = 20
 
 type PrintJobService struct {
 	queueRepo    *repository.QueueRepository
@@ -114,6 +118,43 @@ func (s *PrintJobService) broadcastWaitingChange(
 	})
 }
 
+func (s *PrintJobService) sendUserEvent(
+	userID *string,
+	eventType model.WebSocketEventType,
+	data map[string]any,
+) {
+	if s.hub == nil || userID == nil || *userID == "" {
+		return
+	}
+	s.hub.SendToUser(*userID, &model.WebSocketMessage{
+		Type:   eventType,
+		UserID: *userID,
+		Data:   data,
+	})
+}
+
+func validatePrintJobOptions(req *model.CreatePrintJobRequest) error {
+	switch req.ColorMode {
+	case model.ColorBlackWhite, model.ColorColor:
+	default:
+		return errors.New("invalid color_mode")
+	}
+
+	switch req.PaperSize {
+	case model.PaperA4, model.PaperA3, model.PaperA5, model.PaperLetter, model.PaperLegal:
+	default:
+		return errors.New("invalid paper_size")
+	}
+
+	if req.Copies < 1 || req.Copies > 1000 {
+		return errors.New("copies must be between 1 and 1000")
+	}
+	if req.TotalPages < 0 {
+		return errors.New("total_pages cannot be negative")
+	}
+	return nil
+}
+
 func (s *PrintJobService) CreateJobWithFiles(
 	ctx context.Context,
 	userID *string,
@@ -123,23 +164,32 @@ func (s *PrintJobService) CreateJobWithFiles(
 	if len(fileHeaders) == 0 {
 		return nil, errors.New("no files provided")
 	}
+	if len(fileHeaders) > maxFilesPerJob {
+		return nil, errors.New("too many files in a single print job")
+	}
+	if err := validatePrintJobOptions(req); err != nil {
+		return nil, err
+	}
 
 	if _, err := s.stationRepo.FindByID(ctx, req.StationID); err != nil {
 		return nil, errors.New("print station not found")
 	}
 
 	var files []*model.PrintJobFile
+	var savedPaths []string
 	for _, fh := range fileHeaders {
-		storedName, fullPath, err := s.storage.SaveUploadedFile(fh)
+		storedName, fullPath, canonicalMIME, err := s.storage.SaveUploadedFile(fh)
 		if err != nil {
+			s.storage.RemoveFiles(savedPaths)
 			return nil, err
 		}
+		savedPaths = append(savedPaths, fullPath)
 
 		files = append(files, &model.PrintJobFile{
 			OriginalName:   fh.Filename,
 			StoredFilename: storedName,
 			StoragePath:    fullPath,
-			MimeType:       fh.Header.Get("Content-Type"),
+			MimeType:       canonicalMIME,
 			FileSize:       fh.Size,
 		})
 	}
@@ -160,53 +210,7 @@ func (s *PrintJobService) CreateJobWithFiles(
 	}
 
 	if err := s.queueRepo.CreateQueuedJobWithFiles(ctx, job, files); err != nil {
-		return nil, err
-	}
-
-	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
-
-	return job, nil
-}
-
-func (s *PrintJobService) CreateJob(
-	ctx context.Context,
-	userID *string,
-	req *model.CreatePrintJobRequest,
-	fileHeader *multipart.FileHeader,
-) (*model.PrintJob, error) {
-	if _, err := s.stationRepo.FindByID(ctx, req.StationID); err != nil {
-		return nil, errors.New("print station not found")
-	}
-
-	storedName, fullPath, err := s.storage.SaveUploadedFile(fileHeader)
-	if err != nil {
-		return nil, err
-	}
-
-	job := &model.PrintJob{
-		UserID:      userID,
-		StationID:   req.StationID,
-		Status:      model.StatusQueued,
-		Copies:      req.Copies,
-		ColorMode:   req.ColorMode,
-		PaperSize:   req.PaperSize,
-		DoubleSided: req.DoubleSided,
-	}
-
-	if req.TotalPages > 0 {
-		totalPages := req.TotalPages
-		job.TotalPages = &totalPages
-	}
-
-	file := &model.PrintJobFile{
-		OriginalName:   fileHeader.Filename,
-		StoredFilename: storedName,
-		StoragePath:    fullPath,
-		MimeType:       fileHeader.Header.Get("Content-Type"),
-		FileSize:       fileHeader.Size,
-	}
-
-	if err := s.queueRepo.CreateQueuedJob(ctx, job, file); err != nil {
+		s.storage.RemoveFiles(savedPaths)
 		return nil, err
 	}
 
@@ -235,20 +239,12 @@ func (s *PrintJobService) CallNext(
 		return nil, err
 	}
 
-	if job.UserID != nil && s.hub != nil {
-		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-			Type:   model.EventJobCalled,
-			UserID: *job.UserID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"station_id":    job.StationID,
-			},
-		})
-	}
-
+	s.sendUserEvent(job.UserID, model.EventJobCalled, map[string]any{
+		"job_id":        job.ID,
+		"serial_number": job.SerialNumber,
+		"station_id":    job.StationID,
+	})
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
-
 	return job, nil
 }
 
@@ -261,20 +257,12 @@ func (s *PrintJobService) StartPrinting(
 		return nil, err
 	}
 
-	if job.UserID != nil && s.hub != nil {
-		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-			Type:   model.EventJobPrinting,
-			UserID: *job.UserID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"station_id":    job.StationID,
-			},
-		})
-	}
-
+	s.sendUserEvent(job.UserID, model.EventJobPrinting, map[string]any{
+		"job_id":        job.ID,
+		"serial_number": job.SerialNumber,
+		"station_id":    job.StationID,
+	})
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
-
 	return job, nil
 }
 
@@ -287,21 +275,13 @@ func (s *PrintJobService) CompleteJob(
 		return nil, err
 	}
 
-	if s.hub != nil && job.UserID != nil {
-		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-			Type:   model.EventJobCompleted,
-			UserID: *job.UserID,
-			Data: map[string]any{
-				"job_id":        job.ID,
-				"serial_number": job.SerialNumber,
-				"station_id":    job.StationID,
-			},
-		})
-	}
-
+	s.sendUserEvent(job.UserID, model.EventJobCompleted, map[string]any{
+		"job_id":        job.ID,
+		"serial_number": job.SerialNumber,
+		"station_id":    job.StationID,
+	})
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 	s.broadcastWaitingChange(job.StationID, job.ID, nil, "COMPLETED")
-
 	return job, nil
 }
 
@@ -314,21 +294,13 @@ func (s *PrintJobService) MarkOwnerAbsent(
 		return nil, err
 	}
 
-	if s.hub != nil && job.UserID != nil {
-		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-			Type:   model.EventCustomerAbsent,
-			UserID: *job.UserID,
-			Data: map[string]any{
-				"job_id":         job.ID,
-				"station_id":     job.StationID,
-				"waiting_number": entry.WaitingNumber,
-			},
-		})
-	}
-
+	s.sendUserEvent(job.UserID, model.EventCustomerAbsent, map[string]any{
+		"job_id":         job.ID,
+		"station_id":     job.StationID,
+		"waiting_number": entry.WaitingNumber,
+	})
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 	s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
-
 	return entry, nil
 }
 
@@ -341,21 +313,13 @@ func (s *PrintJobService) CallNextWaiting(
 		return nil, nil, err
 	}
 
-	if s.hub != nil && job.UserID != nil {
-		s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-			Type:   model.EventWaitingCalled,
-			UserID: *job.UserID,
-			Data: map[string]any{
-				"job_id":         job.ID,
-				"station_id":     job.StationID,
-				"waiting_number": entry.WaitingNumber,
-			},
-		})
-	}
-
+	s.sendUserEvent(job.UserID, model.EventWaitingCalled, map[string]any{
+		"job_id":         job.ID,
+		"station_id":     job.StationID,
+		"waiting_number": entry.WaitingNumber,
+	})
 	s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
-
 	return job, entry, nil
 }
 
@@ -375,19 +339,12 @@ func (s *PrintJobService) RemoveWaitingEntry(
 		return nil, nil, err
 	}
 
-	if s.hub != nil && job != nil {
-		if job.UserID != nil {
-			s.hub.SendToUser(*job.UserID, &model.WebSocketMessage{
-				Type:   model.EventQueueUpdated,
-				UserID: *job.UserID,
-				Data: map[string]any{
-					"station_id": job.StationID,
-					"job_id":     job.ID,
-					"status":     model.StatusCancelled,
-				},
-			})
-		}
-
+	if job != nil {
+		s.sendUserEvent(job.UserID, model.EventQueueUpdated, map[string]any{
+			"station_id": job.StationID,
+			"job_id":     job.ID,
+			"status":     model.StatusCancelled,
+		})
 		s.broadcastWaitingChange(job.StationID, job.ID, &entry.WaitingNumber, entry.Status)
 		s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
 	}
@@ -411,6 +368,14 @@ func (s *PrintJobService) ClaimJobs(
 	userID string,
 	jobIDs []string,
 ) error {
+	if len(jobIDs) > 100 {
+		return errors.New("cannot claim more than 100 jobs at once")
+	}
+	for _, id := range jobIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			return errors.New("invalid job id in job_ids")
+		}
+	}
 	if err := s.queueRepo.ClaimGuestJobs(ctx, userID, jobIDs); err != nil {
 		return err
 	}
@@ -436,6 +401,76 @@ func (s *PrintJobService) GetMyJobs(
 		offset = 0
 	}
 	return s.queueRepo.GetUserJobs(ctx, userID, limit, offset)
+}
+
+func (s *PrintJobService) AddFilesToJob(
+	ctx context.Context,
+	jobID string,
+	userID string,
+	fileHeaders []*multipart.FileHeader,
+) ([]model.PrintJobFile, *model.PrintJob, error) {
+	if len(fileHeaders) == 0 {
+		return nil, nil, errors.New("no files uploaded")
+	}
+
+	job, err := s.queueRepo.GetJobByID(ctx, jobID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if job.UserID != nil && *job.UserID != "" {
+		if userID == "" || *job.UserID != userID {
+			return nil, nil, errors.New("unauthorized to modify this print job")
+		}
+	}
+
+	if job.Status == model.StatusCompleted || job.Status == model.StatusCancelled || job.Status == model.StatusFailed {
+		return nil, nil, errors.New("cannot add files to a completed or cancelled job")
+	}
+
+	currentCount, err := s.queueRepo.CountJobFiles(ctx, jobID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if currentCount+len(fileHeaders) > maxFilesPerJob {
+		return nil, nil, errors.New("cannot add files: exceeds maximum 20 files per job")
+	}
+
+	files := make([]*model.PrintJobFile, 0, len(fileHeaders))
+	savedPaths := make([]string, 0, len(fileHeaders))
+
+	for _, fh := range fileHeaders {
+		storedName, fullPath, canonicalMIME, err := s.storage.SaveUploadedFile(fh)
+		if err != nil {
+			s.storage.RemoveFiles(savedPaths)
+			return nil, nil, err
+		}
+		savedPaths = append(savedPaths, fullPath)
+
+		files = append(files, &model.PrintJobFile{
+			OriginalName:   fh.Filename,
+			StoredFilename: storedName,
+			StoragePath:    fullPath,
+			MimeType:       canonicalMIME,
+			FileSize:       fh.Size,
+		})
+	}
+
+	inserted, err := s.queueRepo.AddJobFiles(ctx, jobID, files)
+	if err != nil {
+		s.storage.RemoveFiles(savedPaths)
+		return nil, nil, err
+	}
+
+	job.Files = append(job.Files, inserted...)
+	for _, f := range inserted {
+		job.FileNames = append(job.FileNames, f.OriginalName)
+	}
+
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+
+	return inserted, job, nil
 }
 
 func (s *PrintJobService) ResendJob(
@@ -482,11 +517,19 @@ func (s *PrintJobService) DeleteJob(
 	return nil
 }
 
-func (s *PrintJobService) GetJobFile(
+func (s *PrintJobService) ResolveDownloadFile(
 	ctx context.Context,
 	fileID string,
-) (*model.PrintJobFile, error) {
-	return s.queueRepo.GetJobFileByID(ctx, fileID)
+) (*model.PrintJobFile, string, error) {
+	file, err := s.queueRepo.GetJobFileByID(ctx, fileID)
+	if err != nil {
+		return nil, "", err
+	}
+	safePath, err := s.storage.ResolveSafePath(file.StoragePath, file.StoredFilename)
+	if err != nil {
+		return nil, "", err
+	}
+	return file, safePath, nil
 }
 
 func (s *PrintJobService) GetStationSummary(

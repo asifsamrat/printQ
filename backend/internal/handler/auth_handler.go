@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/asifsamrat/printQ/backend/internal/model"
+	"github.com/asifsamrat/printQ/backend/internal/repository"
 	"github.com/asifsamrat/printQ/backend/internal/service"
 )
 
@@ -38,6 +40,12 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	)
 
 	if err != nil {
+		if errors.Is(err, repository.ErrUserAlreadyExists) {
+			c.JSON(http.StatusConflict, gin.H{
+				"error": "an account with this email or phone already exists",
+			})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": err.Error(),
 		})

@@ -15,28 +15,13 @@ type NotificationHandler struct {
 	service *service.NotificationService
 }
 
-func NewNotificationHandler(
-	service *service.NotificationService,
-) *NotificationHandler {
-	return &NotificationHandler{
-		service: service,
-	}
+func NewNotificationHandler(service *service.NotificationService) *NotificationHandler {
+	return &NotificationHandler{service: service}
 }
 
 func (h *NotificationHandler) GetMyNotifications(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "unauthorized",
-		})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "invalid user identity",
-		})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
@@ -54,134 +39,63 @@ func (h *NotificationHandler) GetMyNotifications(c *gin.Context) {
 		}
 	}
 
-	notifications, err := h.service.GetMyNotifications(
-		c.Request.Context(),
-		userID,
-		limit,
-		offset,
-	)
-
+	notifications, err := h.service.GetMyNotifications(c.Request.Context(), userID, limit, offset)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to fetch notifications",
-		})
+		respondInternalError(c, "failed to fetch notifications", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"notifications": notifications,
-	})
+	c.JSON(http.StatusOK, gin.H{"notifications": notifications})
 }
 
 func (h *NotificationHandler) MarkAsRead(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "unauthorized",
-		})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "invalid user identity",
-		})
+	notificationID, ok := requireUUIDParam(c, "id", "notification id")
+	if !ok {
 		return
 	}
 
-	notificationID := c.Param("id")
-
-	err := h.service.MarkAsRead(
-		c.Request.Context(),
-		notificationID,
-		userID,
-	)
-
-	if err != nil {
+	if err := h.service.MarkAsRead(c.Request.Context(), notificationID, userID); err != nil {
 		if errors.Is(err, repository.ErrNotificationNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "notification not found",
-			})
+			c.JSON(http.StatusNotFound, gin.H{"error": "notification not found"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to update notification",
-		})
+		respondInternalError(c, "failed to update notification", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "notification marked as read",
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "notification marked as read"})
 }
 
 func (h *NotificationHandler) MarkAllAsRead(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "unauthorized",
-		})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "invalid user identity",
-		})
+	if err := h.service.MarkAllAsRead(c.Request.Context(), userID); err != nil {
+		respondInternalError(c, "failed to mark all as read", err)
 		return
 	}
 
-	err := h.service.MarkAllAsRead(
-		c.Request.Context(),
-		userID,
-	)
-
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to mark all as read",
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "all notifications marked as read",
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "all notifications marked as read"})
 }
 
 func (h *NotificationHandler) CountUnread(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "unauthorized",
-		})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": "invalid user identity",
-		})
-		return
-	}
-
-	count, err := h.service.CountUnread(
-		c.Request.Context(),
-		userID,
-	)
-
+	count, err := h.service.CountUnread(c.Request.Context(), userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to count unread notifications",
-		})
+		respondInternalError(c, "failed to count unread notifications", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"unread_count": count,
-	})
+	c.JSON(http.StatusOK, gin.H{"unread_count": count})
 }
-

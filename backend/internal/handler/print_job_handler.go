@@ -2,10 +2,8 @@ package handler
 
 import (
 	"errors"
-	"fmt"
 	"mime/multipart"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,31 +15,19 @@ import (
 	"github.com/asifsamrat/printQ/backend/internal/service"
 )
 
+const maxCreateBodyBytes = 100 << 20 // 100 MB max multipart request body
+
 type PrintJobHandler struct {
 	service *service.PrintJobService
 }
 
-func NewPrintJobHandler(
-	service *service.PrintJobService,
-) *PrintJobHandler {
-	return &PrintJobHandler{
-		service: service,
-	}
-}
-
-func extractAuthenticatedUserID(c *gin.Context) (string, bool) {
-	val, exists := c.Get("user_id")
-	if !exists {
-		return "", false
-	}
-	uid, ok := val.(string)
-	return uid, ok && uid != ""
+func NewPrintJobHandler(service *service.PrintJobService) *PrintJobHandler {
+	return &PrintJobHandler{service: service}
 }
 
 func (h *PrintJobHandler) authorizeStation(c *gin.Context, stationID string) bool {
-	userID, ok := extractAuthenticatedUserID(c)
+	userID, ok := requireUserID(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return false
 	}
 	if err := h.service.EnsureStationAccess(c.Request.Context(), stationID, userID); err != nil {
@@ -52,9 +38,8 @@ func (h *PrintJobHandler) authorizeStation(c *gin.Context, stationID string) boo
 }
 
 func (h *PrintJobHandler) authorizeJob(c *gin.Context, jobID string) bool {
-	userID, ok := extractAuthenticatedUserID(c)
+	userID, ok := requireUserID(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return false
 	}
 	if err := h.service.EnsureJobStationAccess(c.Request.Context(), jobID, userID); err != nil {
@@ -69,9 +54,8 @@ func (h *PrintJobHandler) authorizeJob(c *gin.Context, jobID string) bool {
 }
 
 func (h *PrintJobHandler) authorizeWaiting(c *gin.Context, waitingID string) bool {
-	userID, ok := extractAuthenticatedUserID(c)
+	userID, ok := requireUserID(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return false
 	}
 	if err := h.service.EnsureWaitingStationAccess(c.Request.Context(), waitingID, userID); err != nil {
@@ -86,18 +70,16 @@ func (h *PrintJobHandler) authorizeWaiting(c *gin.Context, waitingID string) boo
 }
 
 func (h *PrintJobHandler) Create(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxCreateBodyBytes)
+
 	var userID *string
-	if userIDValue, exists := c.Get("user_id"); exists {
-		if uid, ok := userIDValue.(string); ok && uid != "" {
-			userID = &uid
-		}
+	if uid := optionalUserID(c); uid != "" {
+		userID = &uid
 	}
 
 	copies, err := strconv.Atoi(c.PostForm("copies"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "copies must be a valid number",
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "copies must be a valid number"})
 		return
 	}
 
@@ -105,34 +87,36 @@ func (h *PrintJobHandler) Create(c *gin.Context) {
 	if value := c.PostForm("total_pages"); value != "" {
 		totalPages, err = strconv.Atoi(value)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "total_pages must be a valid number",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "total_pages must be a valid number"})
 			return
 		}
 	}
-
-	doubleSided := c.PostForm("double_sided") == "true"
 
 	req := &model.CreatePrintJobRequest{
 		StationID:   c.PostForm("station_id"),
 		Copies:      copies,
 		ColorMode:   model.ColorMode(c.PostForm("color_mode")),
 		PaperSize:   model.PaperSize(c.PostForm("paper_size")),
-		DoubleSided: doubleSided,
+		DoubleSided: c.PostForm("double_sided") == "true",
 		TotalPages:  totalPages,
 	}
 
 	if req.StationID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "station_id is required",
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "station_id is required"})
 		return
 	}
 
-	form, err := c.MultipartForm()
+	form, formErr := c.MultipartForm()
+	if formErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(formErr, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "uploaded files exceed the maximum allowed request size"})
+			return
+		}
+	}
+
 	var fileHeaders []*multipart.FileHeader
-	if err == nil && form != nil {
+	if formErr == nil && form != nil {
 		if files, exists := form.File["files"]; exists && len(files) > 0 {
 			fileHeaders = files
 		} else if files, exists := form.File["file"]; exists && len(files) > 0 {
@@ -143,25 +127,15 @@ func (h *PrintJobHandler) Create(c *gin.Context) {
 	if len(fileHeaders) == 0 {
 		singleFile, singleErr := c.FormFile("file")
 		if singleErr != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "at least one file is required",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "at least one file is required"})
 			return
 		}
 		fileHeaders = append(fileHeaders, singleFile)
 	}
 
-	job, err := h.service.CreateJobWithFiles(
-		c.Request.Context(),
-		userID,
-		req,
-		fileHeaders,
-	)
-
+	job, err := h.service.CreateJobWithFiles(c.Request.Context(), userID, req, fileHeaders)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -172,56 +146,37 @@ func (h *PrintJobHandler) Create(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) GetQueue(c *gin.Context) {
-	stationID := c.Param("id")
-	if stationID == "" {
-		stationID = c.Param("stationId")
-	}
-	if !h.authorizeStation(c, stationID) {
+	stationID, ok := requireUUIDParam(c, "id", "station id")
+	if !ok || !h.authorizeStation(c, stationID) {
 		return
 	}
 
-	jobs, err := h.service.GetStationQueue(
-		c.Request.Context(),
-		stationID,
-	)
-
+	jobs, err := h.service.GetStationQueue(c.Request.Context(), stationID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		if errors.Is(err, repository.ErrStationNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "print station not found"})
+			return
+		}
+		respondInternalError(c, "failed to load station queue", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"jobs": jobs,
-	})
+	c.JSON(http.StatusOK, gin.H{"jobs": jobs})
 }
 
 func (h *PrintJobHandler) CallNext(c *gin.Context) {
-	stationID := c.Param("id")
-	if stationID == "" {
-		stationID = c.Param("stationId")
-	}
-	if !h.authorizeStation(c, stationID) {
+	stationID, ok := requireUUIDParam(c, "id", "station id")
+	if !ok || !h.authorizeStation(c, stationID) {
 		return
 	}
 
-	job, err := h.service.CallNext(
-		c.Request.Context(),
-		stationID,
-	)
-
+	job, err := h.service.CallNext(c.Request.Context(), stationID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNoQueuedJob) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "no queued job available",
-			})
+			c.JSON(http.StatusNotFound, gin.H{"error": "no queued job available"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to call next job", err)
 		return
 	}
 
@@ -232,27 +187,18 @@ func (h *PrintJobHandler) CallNext(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) StartPrinting(c *gin.Context) {
-	jobID := c.Param("id")
-	if !h.authorizeJob(c, jobID) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok || !h.authorizeJob(c, jobID) {
 		return
 	}
 
-	job, err := h.service.StartPrinting(
-		c.Request.Context(),
-		jobID,
-	)
-
+	job, err := h.service.StartPrinting(c.Request.Context(), jobID)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "job is not in active queue status",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "job is not in active queue status"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to start printing job", err)
 		return
 	}
 
@@ -263,27 +209,18 @@ func (h *PrintJobHandler) StartPrinting(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) Complete(c *gin.Context) {
-	jobID := c.Param("id")
-	if !h.authorizeJob(c, jobID) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok || !h.authorizeJob(c, jobID) {
 		return
 	}
 
-	job, err := h.service.CompleteJob(
-		c.Request.Context(),
-		jobID,
-	)
-
+	job, err := h.service.CompleteJob(c.Request.Context(), jobID)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "job cannot be completed from its current status",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "job cannot be completed from its current status"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to complete print job", err)
 		return
 	}
 
@@ -294,27 +231,18 @@ func (h *PrintJobHandler) Complete(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) OwnerAbsent(c *gin.Context) {
-	jobID := c.Param("id")
-	if !h.authorizeJob(c, jobID) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok || !h.authorizeJob(c, jobID) {
 		return
 	}
 
-	entry, err := h.service.MarkOwnerAbsent(
-		c.Request.Context(),
-		jobID,
-	)
-
+	entry, err := h.service.MarkOwnerAbsent(c.Request.Context(), jobID)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "job is not in active queue status",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "job is not in active queue status"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to mark customer absent", err)
 		return
 	}
 
@@ -325,30 +253,18 @@ func (h *PrintJobHandler) OwnerAbsent(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) CallNextWaiting(c *gin.Context) {
-	stationID := c.Param("id")
-	if stationID == "" {
-		stationID = c.Param("stationId")
-	}
-	if !h.authorizeStation(c, stationID) {
+	stationID, ok := requireUUIDParam(c, "id", "station id")
+	if !ok || !h.authorizeStation(c, stationID) {
 		return
 	}
 
-	job, entry, err := h.service.CallNextWaiting(
-		c.Request.Context(),
-		stationID,
-	)
-
+	job, entry, err := h.service.CallNextWaiting(c.Request.Context(), stationID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNoWaitingEntry) {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "no waiting customer available",
-			})
+			c.JSON(http.StatusNotFound, gin.H{"error": "no waiting customer available"})
 			return
 		}
-
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to call waiting customer", err)
 		return
 	}
 
@@ -360,54 +276,33 @@ func (h *PrintJobHandler) CallNextWaiting(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) GetWaitingList(c *gin.Context) {
-	stationID := c.Param("id")
-	if stationID == "" {
-		stationID = c.Param("stationId")
-	}
-	if !h.authorizeStation(c, stationID) {
+	stationID, ok := requireUUIDParam(c, "id", "station id")
+	if !ok || !h.authorizeStation(c, stationID) {
 		return
 	}
 
-	entries, err := h.service.GetWaitingList(
-		c.Request.Context(),
-		stationID,
-	)
-
+	entries, err := h.service.GetWaitingList(c.Request.Context(), stationID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to load waiting list", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"waiting_list": entries,
-	})
+	c.JSON(http.StatusOK, gin.H{"waiting_list": entries})
 }
 
 func (h *PrintJobHandler) RemoveWaiting(c *gin.Context) {
-	waitingID := c.Param("id")
-	if waitingID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "waiting id is required",
-		})
-		return
-	}
-	if !h.authorizeWaiting(c, waitingID) {
+	waitingID, ok := requireUUIDParam(c, "id", "waiting id")
+	if !ok || !h.authorizeWaiting(c, waitingID) {
 		return
 	}
 
 	entry, job, err := h.service.RemoveWaitingEntry(c.Request.Context(), waitingID)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidJobStatus) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "entry is not in waiting status",
-			})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "entry is not in waiting status"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		respondInternalError(c, "failed to remove waiting entry", err)
 		return
 	}
 
@@ -419,22 +314,18 @@ func (h *PrintJobHandler) RemoveWaiting(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) GetTracking(c *gin.Context) {
-	var userID string
-	if userIDValue, exists := c.Get("user_id"); exists {
-		if uid, ok := userIDValue.(string); ok {
-			userID = uid
-		}
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok {
+		return
 	}
 
-	jobID := c.Param("id")
-
-	job, err := h.service.GetTracking(c.Request.Context(), jobID, userID)
+	job, err := h.service.GetTracking(c.Request.Context(), jobID, optionalUserID(c))
 	if err != nil {
 		if errors.Is(err, repository.ErrJobNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "print job not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch tracking details"})
+		respondInternalError(c, "failed to fetch tracking details", err)
 		return
 	}
 
@@ -446,15 +337,8 @@ type ClaimJobsRequest struct {
 }
 
 func (h *PrintJobHandler) Claim(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
@@ -465,7 +349,7 @@ func (h *PrintJobHandler) Claim(c *gin.Context) {
 	}
 
 	if err := h.service.ClaimJobs(c.Request.Context(), userID, req.JobIDs); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to claim jobs"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -476,15 +360,8 @@ func (h *PrintJobHandler) Claim(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) GetMyJobs(c *gin.Context) {
-	userIDValue, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		return
-	}
-
-	userID, ok := userIDValue.(string)
-	if !ok || userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
+	userID, ok := requireUserID(c)
+	if !ok {
 		return
 	}
 
@@ -504,36 +381,69 @@ func (h *PrintJobHandler) GetMyJobs(c *gin.Context) {
 
 	jobs, err := h.service.GetMyJobs(c.Request.Context(), userID, limit, offset)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch user print jobs"})
+		respondInternalError(c, "failed to fetch user print jobs", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"jobs": jobs,
-	})
+	c.JSON(http.StatusOK, gin.H{"jobs": jobs})
 }
 
-func (h *PrintJobHandler) Resend(c *gin.Context) {
-	jobID := c.Param("id")
-	if jobID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "job id is required"})
+func (h *PrintJobHandler) AddFiles(c *gin.Context) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok {
 		return
 	}
 
-	var userID string
-	if userIDValue, exists := c.Get("user_id"); exists {
-		if uid, ok := userIDValue.(string); ok {
-			userID = uid
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxCreateBodyBytes)
+
+	form, err := c.MultipartForm()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to parse multipart upload"})
+		return
+	}
+
+	fileHeaders := form.File["files"]
+	if len(fileHeaders) == 0 {
+		if single := form.File["file"]; len(single) > 0 {
+			fileHeaders = single
 		}
 	}
 
-	newJob, err := h.service.ResendJob(c.Request.Context(), jobID, userID)
+	if len(fileHeaders) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no files selected"})
+		return
+	}
+
+	inserted, job, err := h.service.AddFilesToJob(c.Request.Context(), jobID, optionalUserID(c), fileHeaders)
 	if err != nil {
 		if errors.Is(err, repository.ErrJobNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to resend job: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "files added to queue successfully",
+		"job":     job,
+		"files":   inserted,
+	})
+}
+
+func (h *PrintJobHandler) Resend(c *gin.Context) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok {
+		return
+	}
+
+	newJob, err := h.service.ResendJob(c.Request.Context(), jobID, optionalUserID(c))
+	if err != nil {
+		if errors.Is(err, repository.ErrJobNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
+			return
+		}
+		respondInternalError(c, "failed to resend job", err)
 		return
 	}
 
@@ -544,47 +454,32 @@ func (h *PrintJobHandler) Resend(c *gin.Context) {
 }
 
 func (h *PrintJobHandler) Delete(c *gin.Context) {
-	jobID := c.Param("id")
-	if jobID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "job id is required"})
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok {
 		return
 	}
 
-	var userID string
-	if userIDValue, exists := c.Get("user_id"); exists {
-		if uid, ok := userIDValue.(string); ok {
-			userID = uid
-		}
-	}
-
-	err := h.service.DeleteJob(c.Request.Context(), jobID, userID)
-	if err != nil {
+	if err := h.service.DeleteJob(c.Request.Context(), jobID, optionalUserID(c)); err != nil {
 		if errors.Is(err, repository.ErrJobNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "job not found or unauthorized"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete job"})
+		respondInternalError(c, "failed to delete job", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "job deleted successfully",
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "job deleted successfully"})
 }
 
 func (h *PrintJobHandler) GetSummary(c *gin.Context) {
-	stationID := c.Param("id")
-	if stationID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "station id is required"})
-		return
-	}
-	if !h.authorizeStation(c, stationID) {
+	stationID, ok := requireUUIDParam(c, "id", "station id")
+	if !ok || !h.authorizeStation(c, stationID) {
 		return
 	}
 
 	summary, err := h.service.GetStationSummary(c.Request.Context(), stationID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to get station summary"})
+		respondInternalError(c, "failed to get station summary", err)
 		return
 	}
 
@@ -593,48 +488,45 @@ func (h *PrintJobHandler) GetSummary(c *gin.Context) {
 
 func (h *PrintJobHandler) DownloadFile(c *gin.Context) {
 	fileID := c.Param("fileId")
-	if fileID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file id is required"})
+	if fileID == "" || strings.ContainsAny(fileID, "/\\") || strings.Contains(fileID, "..") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file id"})
 		return
 	}
 
-	file, err := h.service.GetJobFile(c.Request.Context(), fileID)
+	file, filePath, err := h.service.ResolveDownloadFile(c.Request.Context(), fileID)
 	if err != nil {
-		fmt.Printf("[DownloadFile] GetJobFile error for fileID '%s': %v\n", fileID, err)
-		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("file not found: %v", err)})
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
 		return
 	}
 
-	// Verify file exists on disk
-	filePath := file.StoragePath
-	if _, err := os.Stat(filePath); err != nil {
-		// Fallback check against backend/storage/uploads relative directory
-		fallbackPath := filepath.Join("storage", "uploads", filepath.Base(file.StoredFilename))
-		if _, err2 := os.Stat(fallbackPath); err2 == nil {
-			filePath = fallbackPath
-		} else {
-			c.JSON(http.StatusNotFound, gin.H{"error": "file not found on disk"})
-			return
-		}
+	// Determine canonical safe content-type & whether inline preview is safe (no HTML/SVG/scripts).
+	ext := strings.ToLower(filepath.Ext(file.OriginalName))
+	contentType := "application/octet-stream"
+	inlineSafe := false
+	switch ext {
+	case ".pdf":
+		contentType = "application/pdf"
+		inlineSafe = true
+	case ".jpg", ".jpeg":
+		contentType = "image/jpeg"
+		inlineSafe = true
+	case ".png":
+		contentType = "image/png"
+		inlineSafe = true
+	case ".doc":
+		contentType = "application/msword"
+	case ".docx":
+		contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	}
 
-	// Serve the file directly with appropriate headers
-	if file.MimeType != "" {
-		c.Header("Content-Type", file.MimeType)
-	} else {
-		ext := strings.ToLower(filepath.Ext(file.OriginalName))
-		switch ext {
-		case ".pdf":
-			c.Header("Content-Type", "application/pdf")
-		case ".jpg", ".jpeg":
-			c.Header("Content-Type", "image/jpeg")
-		case ".png":
-			c.Header("Content-Type", "image/png")
-		}
-	}
 	safeFilename := strings.NewReplacer("\"", "", "\r", "", "\n", "").Replace(filepath.Base(file.OriginalName))
-	c.Header("Content-Disposition", "inline; filename=\""+safeFilename+"\"")
+	disposition := "attachment"
+	if inlineSafe {
+		disposition = "inline"
+	}
+
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Type", contentType)
+	c.Header("Content-Disposition", disposition+`; filename="`+safeFilename+`"`)
 	c.File(filePath)
 }
-
-

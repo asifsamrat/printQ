@@ -34,7 +34,6 @@ export interface PrintJobTracking {
   total_station_serial?: number | null;
 
   waiting_number: number | null;
-  waiting_position?: number | null;
 
   created_at: string;
   called_at?: string;

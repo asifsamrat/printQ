@@ -23,12 +23,13 @@ func SetupRouter(
 
 	r.Use(gin.Recovery())
 
-	// CORS configuration
+	// CORS and baseline security headers
 	r.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, PATCH, DELETE")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Authorization, Accept, Origin, Cache-Control, X-Requested-With")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		c.Writer.Header().Set("X-Content-Type-Options", "nosniff")
+		c.Writer.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(204)
@@ -59,6 +60,7 @@ func SetupRouter(
 
 		// Print Jobs (Public / Guest upload & public tracking with optional auth)
 		api.POST("/print-jobs", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Create)
+		api.POST("/print-jobs/:id/files", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.AddFiles)
 		api.POST("/print-jobs/:id/resend", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Resend)
 		api.GET("/print-jobs/:id/tracking", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.GetTracking)
 		api.DELETE("/print-jobs/:id", middleware.OptionalAuth(cfg.JWTSecret), printJobHandler.Delete)
@@ -73,7 +75,6 @@ func SetupRouter(
 		{
 			// Users
 			protected.GET("/users/me", userHandler.Me)
-			protected.PATCH("/users/profile", userHandler.UpdateProfile)
 			protected.PATCH("/users/settings", userHandler.UpdateSettings)
 			protected.POST("/users/switch-mode", userHandler.SwitchMode)
 

@@ -305,23 +305,17 @@ export default function CustomerDashboard() {
 
       <main className="flex-1 mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-8 lg:px-8 w-full">
         <div className="grid gap-5 lg:gap-6 lg:grid-cols-12">
-          {/* Left Side: Search Station & Select -> Select Document -> Send */}
-          <div className="lg:col-span-7 space-y-5 lg:space-y-6">
-            <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-              <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
-                  <Printer size={24} />
-                </div>
-                <div>
-                  <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
-                    Send Document to Station
-                  </h1>
-                  <p className="text-xs text-slate-500">Search, select a printing station, and send</p>
-                </div>
-              </div>
+          {/* Left Side: Send Documents */}
+          <div className="lg:col-span-7 space-y-4 sm:space-y-5">
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                Send Documents
+              </h1>
+            </div>
 
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
               {stationsError && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
                   <div className="flex items-center gap-2 min-w-0">
                     <AlertCircle size={15} className="shrink-0 text-amber-600" />
                     <span>{stationsError}</span>
@@ -337,191 +331,232 @@ export default function CustomerDashboard() {
                 </div>
               )}
 
-              <form onSubmit={handleSendDocument} className="mt-5 space-y-5">
-                {/* 1. Search & Select Station */}
-                <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-700">
-                    1. Search & Select Station
+              <form onSubmit={handleSendDocument} className="space-y-5">
+                {/* From: Current User / Sender */}
+                <div className="flex items-center gap-3 sm:gap-4">
+                  <label className="w-12 sm:w-14 shrink-0 text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
+                    From:
                   </label>
-
-                  {/* Search input with dynamic popup suggestions and right-side Saved shortcut */}
-                  <div ref={searchContainerRef} className="relative mb-2 flex items-center gap-2">
-                    <div className="relative min-w-0 flex-1">
-                      <Search size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors ${highlightSearch ? "text-primary-600" : "text-slate-400"}`} />
-                      <input
-                        ref={searchInputRef}
-                        type="text"
-                        value={stationSearch}
-                        onChange={(e) => {
-                          setStationSearch(e.target.value);
-                          setShowSuggestions(e.target.value.trim().length > 0);
-                        }}
-                        onFocus={() => {
-                          if (stationSearch.trim().length > 0) {
-                            setShowSuggestions(true);
-                          }
-                        }}
-                        placeholder="Search station by name or email..."
-                        className={`w-full rounded-xl border py-2.5 pl-10 pr-8 text-xs sm:text-sm font-medium text-slate-800 shadow-sm outline-none transition-all duration-300 ${highlightSearch
-                          ? "border-primary-500 bg-primary-50/30 ring-4 ring-primary-400/50 scale-[1.01]"
-                          : "border-slate-300 bg-white focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
-                          }`}
-                      />
-                      {stationSearch && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setStationSearch("");
-                            setShowSuggestions(false);
-                          }}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                        >
-                          <X size={14} />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Small Saved button at the right of search bar */}
-                    <Link
-                      to="/customer/saved-stations"
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs font-bold text-amber-800 shadow-sm transition hover:bg-amber-100 active:scale-95"
-                      title="View My Saved Stations"
-                    >
-                      <Bookmark size={14} className="fill-amber-600 text-amber-700" />
-                      <span>Saves</span>
-                      {savedStations.length > 0 && (
-                        <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 text-2xs font-bold text-white leading-none">
-                          {savedStations.length}
-                        </span>
-                      )}
-                    </Link>
-
-                    {/* Autocomplete suggestion popup - only shows when typing and hides immediately upon select */}
-                    {showSuggestions && stationSearch.trim().length > 0 && (
-                      <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-black/5 space-y-1">
-                        {loading ? (
-                          <p className="p-3 text-center text-xs text-slate-500">Loading stations...</p>
-                        ) : filteredStations.length === 0 ? (
-                          <p className="p-3 text-center text-xs text-slate-500">
-                            No station matching "{stationSearch}"
+                  <div className="flex-1 flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3 shadow-sm min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-primary-700 to-emerald-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-primary-100 select-none">
+                        {user?.name ? user.name.trim().charAt(0).toUpperCase() : <User size={14} className="text-white" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs sm:text-sm font-bold text-slate-900">
+                          {user?.name || user?.email || "Guest"}
+                        </p>
+                        {user?.email && user?.name && (
+                          <p className="truncate text-2xs text-slate-500 font-medium flex items-center gap-1 mt-0.5">
+                            <Mail size={11} className="shrink-0 text-slate-400" />
+                            <span className="truncate">{user.email}</span>
                           </p>
-                        ) : (
-                          filteredStations.map((st) => {
-                            const isSelected = selectedStationId === st.id;
-                            return (
-                              <div
-                                key={st.id}
-                                onClick={() => {
-                                  setSelectedStationId(st.id);
-                                  setShowSuggestions(false);
-                                  setStationSearch("");
-                                }}
-                                className={`flex cursor-pointer items-center justify-between rounded-lg p-2.5 text-xs transition ${isSelected
-                                  ? "border border-primary-500 bg-primary-50/50 shadow-sm"
-                                  : "hover:bg-slate-50"
-                                  }`}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-primary-700">
-                                    <User size={15} />
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <p className={`text-xs sm:text-sm font-bold truncate ${isSelected ? "text-primary-700" : "text-slate-900"}`}>
-                                      {st.name}
-                                    </p>
-                                    {st.owner_email && (
-                                      <p className="truncate text-2xs text-primary-600 font-medium flex items-center gap-1 mt-0.5 min-w-0">
-                                        <Mail size={12} className="shrink-0 text-primary-500" />
-                                        <span className="truncate">{st.owner_email}</span>
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <div className="flex items-center gap-2 shrink-0 ml-2">
-                                  <span
-                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-bold ${
-                                      st.is_open
-                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                        : "border-slate-200 bg-slate-100 text-slate-500"
-                                    }`}
-                                  >
-                                    <span
-                                      className={`h-1.5 w-1.5 rounded-full ${
-                                        st.is_open ? "bg-emerald-500" : "bg-slate-400"
-                                      }`}
-                                    />
-                                    {st.is_open ? "Online" : "Offline"}
-                                  </span>
-                                  {isSelected && <Check size={14} className="text-primary-600 font-bold" />}
-                                </div>
-                              </div>
-                            );
-                          })
+                        )}
+                        {!user && (
+                          <p className="text-2xs text-slate-400 font-medium mt-0.5">
+                            Sending as guest
+                          </p>
                         )}
                       </div>
+                    </div>
+                    {!user && (
+                      <Link
+                        to="/login"
+                        className="shrink-0 rounded-lg border border-primary-200 bg-white px-2.5 py-1 text-2xs font-bold text-primary-700 hover:bg-primary-50 transition shadow-xs"
+                      >
+                        Sign In
+                      </Link>
                     )}
                   </div>
                 </div>
 
-                {/* Selected Station Confirmation */}
-                {selectedStation && (
-                  <div className="rounded-xl border border-primary-200 bg-primary-50/40 p-3.5 text-xs text-slate-700">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-primary-800">Target Station</span>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-bold ${
-                            selectedStation.is_open
-                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                              : "border-amber-200 bg-amber-50 text-amber-700"
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              selectedStation.is_open ? "bg-emerald-500" : "bg-amber-500"
-                            }`}
-                          />
-                          {selectedStation.is_open ? "Online" : "Offline"}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => toggleSaveStation(selectedStation.id, e)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-2xs font-bold transition ${savedStationIds.includes(selectedStation.id)
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
-                          }`}
-                        title={savedStationIds.includes(selectedStation.id) ? "Remove from saved" : "Save this station"}
-                      >
-                        <Bookmark
-                          size={12}
-                          fill={savedStationIds.includes(selectedStation.id) ? "currentColor" : "none"}
-                          className={savedStationIds.includes(selectedStation.id) ? "text-amber-600" : "text-slate-400"}
-                        />
-                        <span>{savedStationIds.includes(selectedStation.id) ? "Saved" : "Save"}</span>
-                      </button>
-                    </div>
-                    <div className="mt-2 flex items-center gap-2 min-w-0">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-primary-700">
-                        <User size={15} />
-                      </div>
-                      <p className="text-sm font-bold text-slate-900 truncate">{selectedStation.name}</p>
-                    </div>
-                    {selectedStation.owner_email && (
-                      <p className="mt-1 flex items-center gap-1.5 pl-9 text-xs font-medium text-primary-700 min-w-0">
-                        <Mail size={12} className="shrink-0 text-primary-600" />
-                        <span className="truncate">{selectedStation.owner_email}</span>
-                      </p>
-                    )}
-                  </div>
-                )}
+                {/* To: Search Printing Station */}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-3 sm:gap-4">
+                    <label className="w-12 sm:w-14 shrink-0 text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
+                      To:
+                    </label>
 
-                {/* 2. Select Document(s) */}
+                    {/* Search input with dynamic popup suggestions and right-side Saved shortcut */}
+                    <div ref={searchContainerRef} className="relative flex-1 flex items-center gap-2 min-w-0">
+                      <div className="relative min-w-0 flex-1">
+                        <Search size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors ${highlightSearch ? "text-primary-600" : "text-slate-400"}`} />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          value={stationSearch}
+                          onChange={(e) => {
+                            setStationSearch(e.target.value);
+                            setShowSuggestions(e.target.value.trim().length > 0);
+                          }}
+                          onFocus={() => {
+                            if (stationSearch.trim().length > 0) {
+                              setShowSuggestions(true);
+                            }
+                          }}
+                          placeholder="Search email or name..."
+                          className={`w-full rounded-xl border py-2.5 pl-10 pr-8 text-xs sm:text-sm font-medium text-slate-800 shadow-sm outline-none transition-all duration-300 ${highlightSearch
+                            ? "border-primary-500 bg-primary-50/30 ring-4 ring-primary-400/50 scale-[1.01]"
+                            : "border-slate-300 bg-white focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                            }`}
+                        />
+                        {stationSearch && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStationSearch("");
+                              setShowSuggestions(false);
+                            }}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Small Saved button at the right of search bar */}
+                      <Link
+                        to="/customer/saved-stations"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs font-bold text-amber-800 shadow-sm transition hover:bg-amber-100 active:scale-95"
+                        title="View My Saved Stations"
+                      >
+                        <Bookmark size={14} className="fill-amber-600 text-amber-700" />
+                        <span>Saves</span>
+                        {savedStations.length > 0 && (
+                          <span className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-600 px-1 text-2xs font-bold text-white leading-none">
+                            {savedStations.length}
+                          </span>
+                        )}
+                      </Link>
+
+                      {/* Autocomplete suggestion popup - only shows when typing and hides immediately upon select */}
+                      {showSuggestions && stationSearch.trim().length > 0 && (
+                        <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl ring-1 ring-black/5 space-y-1">
+                          {loading ? (
+                            <p className="p-3 text-center text-xs text-slate-500">Loading stations...</p>
+                          ) : filteredStations.length === 0 ? (
+                            <p className="p-3 text-center text-xs text-slate-500">
+                              No station matching "{stationSearch}"
+                            </p>
+                          ) : (
+                            filteredStations.map((st) => {
+                              const isSelected = selectedStationId === st.id;
+                              return (
+                                <div
+                                  key={st.id}
+                                  onClick={() => {
+                                    setSelectedStationId(st.id);
+                                    setShowSuggestions(false);
+                                    setStationSearch("");
+                                  }}
+                                  className={`flex cursor-pointer items-center justify-between rounded-lg p-2.5 text-xs transition ${isSelected
+                                    ? "border border-primary-500 bg-primary-50/50 shadow-sm"
+                                    : "hover:bg-slate-50"
+                                    }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs font-bold text-white shadow-xs select-none">
+                                      {st.name ? st.name.trim().charAt(0).toUpperCase() : <Printer size={13} className="text-white" />}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <p className={`text-xs sm:text-sm font-bold truncate ${isSelected ? "text-primary-700" : "text-slate-900"}`}>
+                                        {st.name}
+                                      </p>
+                                      {st.owner_email && (
+                                        <p className="truncate text-2xs text-primary-600 font-medium flex items-center gap-1 mt-0.5 min-w-0">
+                                          <Mail size={12} className="shrink-0 text-primary-500" />
+                                          <span className="truncate">{st.owner_email}</span>
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0 ml-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-bold ${st.is_open
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                        : "border-slate-200 bg-slate-100 text-slate-500"
+                                        }`}
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 rounded-full ${st.is_open ? "bg-emerald-500" : "bg-slate-400"
+                                          }`}
+                                      />
+                                      {st.is_open ? "Online" : "Offline"}
+                                    </span>
+                                    {isSelected && <Check size={14} className="text-primary-600 font-bold" />}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Selected Station Confirmation */}
+                  {selectedStation && (
+                    <div className="sm:pl-[4.25rem]">
+                      <div className="relative flex items-center justify-between rounded-xl border border-primary-200 bg-primary-50/40 p-2.5 sm:p-3 shadow-sm min-w-0 gap-3">
+                        {/* Highlighted Cross button on top right outer corner */}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStationId("")}
+                          className="absolute -top-2.5 -right-2.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-rose-50 text-rose-600 border border-rose-200 shadow-sm ring-2 ring-white hover:bg-rose-500 hover:text-white hover:border-rose-500 transition active:scale-95"
+                          title="Remove station"
+                          aria-label="Remove station"
+                        >
+                          <X size={13} strokeWidth={2.5} />
+                        </button>
+
+                        {/* Left Side: Station Profile Avatar + Name & Email */}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
+                            {selectedStation.name ? selectedStation.name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-xs sm:text-sm font-bold text-slate-900">
+                              {selectedStation.name}
+                            </p>
+                            {selectedStation.owner_email && (
+                              <p className="truncate text-2xs text-slate-500 font-medium flex items-center gap-1 mt-0.5">
+                                <Mail size={11} className="shrink-0 text-slate-400" />
+                                <span className="truncate">{selectedStation.owner_email}</span>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right Side: Save Station */}
+                        <div className="shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => toggleSaveStation(selectedStation.id, e)}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-2xs font-bold transition shadow-2xs ${savedStationIds.includes(selectedStation.id)
+                              ? "bg-amber-100 text-amber-800 border border-amber-200"
+                              : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+                              }`}
+                            title={savedStationIds.includes(selectedStation.id) ? "Remove from saved" : "Save this station"}
+                          >
+                            <Bookmark
+                              size={12}
+                              fill={savedStationIds.includes(selectedStation.id) ? "currentColor" : "none"}
+                              className={savedStationIds.includes(selectedStation.id) ? "text-amber-600" : "text-slate-400"}
+                            />
+                            <span>{savedStationIds.includes(selectedStation.id) ? "Saved" : "Save"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Attach Documents */}
                 <div id="file-selection-section">
                   <div className="flex items-center justify-between mb-1.5 gap-2">
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
-                      2. Select Document(s) {files.length > 0 && `(${files.length})`}
+                      Attach Documents
                     </label>
                     {files.length > 0 && (
                       <button
@@ -602,10 +637,10 @@ export default function CustomerDashboard() {
                   )}
                 </div>
 
-                {/* Print Preferences (Responsive: stacked on small mobile, 3-col on sm+) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                {/* Print Preferences (3 columns side by side on mobile and desktop) */}
+                <div className="grid grid-cols-3 gap-2 sm:gap-3 text-xs">
+                  <div className="min-w-0">
+                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Copies">
                       Copies
                     </label>
                     <input
@@ -614,32 +649,32 @@ export default function CustomerDashboard() {
                       max={100}
                       value={copies}
                       onChange={(e) => setCopies(Math.max(1, parseInt(e.target.value) || 1))}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  <div className="min-w-0">
+                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Color Mode">
                       Color Mode
                     </label>
                     <select
                       value={colorMode}
                       onChange={(e) => setColorMode(e.target.value as ColorMode)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
                     >
                       <option value="BLACK_WHITE">B&W</option>
                       <option value="COLOR">Color</option>
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  <div className="min-w-0">
+                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Paper Size">
                       Paper Size
                     </label>
                     <select
                       value={paperSize}
                       onChange={(e) => setPaperSize(e.target.value as PaperSize)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
                     >
                       <option value="A4">A4</option>
                       <option value="A3">A3</option>
@@ -656,7 +691,7 @@ export default function CustomerDashboard() {
                     onChange={(e) => setDoubleSided(e.target.checked)}
                     className="h-4 w-4 rounded accent-primary-600"
                   />
-                  <span>Double-sided printing (duplex)</span>
+                  <span>Double-sided</span>
                 </label>
 
                 {/* Error message */}
@@ -678,8 +713,8 @@ export default function CustomerDashboard() {
                     {submitting
                       ? `Sending ${files.length} document${files.length > 1 ? "s" : ""}...`
                       : files.length > 1
-                      ? `Send ${files.length} Documents`
-                      : "Send Document"}
+                        ? `Send ${files.length} Documents`
+                        : "Send Document"}
                   </span>
                 </button>
               </form>
@@ -697,7 +732,6 @@ export default function CustomerDashboard() {
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-slate-900">My Saved Stations</h3>
-                    <p className="text-xs text-slate-500">Click to automatically select and send</p>
                   </div>
                 </div>
 

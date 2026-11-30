@@ -233,7 +233,6 @@ export default function PrintJobHistoryPage() {
         : "—";
 
     const formattedTimestamp = formatJobTimestamp(job.created_at);
-    const statusBadge = getJobStatusBadge(job.status);
 
     return (
       <div

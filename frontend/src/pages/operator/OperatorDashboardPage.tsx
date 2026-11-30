@@ -593,13 +593,14 @@ export default function OperatorDashboardPage() {
                               <div className="flex flex-wrap items-center gap-2 min-w-0">
                                 {(job.user_name || job.user_email) && (
                                   <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
-                                    <User size={14} className="shrink-0 text-primary-600" />
-                                    <span className="truncate">{job.user_name || job.user_email}</span>
+                                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
+                                      {job.user_name ? job.user_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
+                                    </div>
+                                    <div className="flex flex-col text-base">
+                                      <span className="truncate">{job.user_name || job.user_email}</span>
+                                    </div>
                                   </div>
                                 )}
-                                <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-bold ${statusBadge.className}`}>
-                                  {statusBadge.label}
-                                </span>
                               </div>
 
                               {receiveTimeFormatted && (
@@ -727,7 +728,7 @@ export default function OperatorDashboardPage() {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-3">
                   <div>
                     <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                      Waiting List Queue ({waitingList.length})
+                      Waiting Queue
                     </h2>
                   </div>
 
@@ -784,8 +785,12 @@ export default function OperatorDashboardPage() {
                           <div className="flex items-center justify-between gap-3">
                             {(entry.user_name || entry.user_email) ? (
                               <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
-                                <User size={14} className="shrink-0 text-primary-600" />
-                                <span className="truncate">{entry.user_name || entry.user_email}</span>
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
+                                  {entry.user_name ? entry.user_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
+                                </div>
+                                <div className="flex flex-col text-base">
+                                  <span className="truncate">{entry.user_name || entry.user_email}</span>
+                                </div>
                               </div>
                             ) : (
                               <div />
@@ -1044,32 +1049,6 @@ export default function OperatorDashboardPage() {
                       />
                     </div>
                   </div>
-
-                  {/* Station Status Toggle */}
-                  {station && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-bold text-slate-800">Station Acceptance Status</p>
-                          <p className="text-2xs text-slate-500">
-                            {stationIsOpen ? "Station is currently OPEN for printing" : "Station is currently CLOSED (offline)"}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleToggleOpenStatus}
-                          disabled={actionLoading}
-                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition shadow-sm ${stationIsOpen
-                            ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                            : "bg-rose-600 text-white hover:bg-rose-700"
-                            }`}
-                        >
-                          <Power size={13} />
-                          <span>{stationIsOpen ? "Open" : "Closed"}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
                   <div className="pt-2">
                     <button

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
+  Printer,
   Bookmark,
   Trash2,
   Send,
-  User,
   Mail,
   RotateCw,
   ArrowLeft,
@@ -108,17 +108,7 @@ export default function SavedStationsPage() {
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
                 My Saved Stations
               </h1>
-              <p className="mt-0.5 text-xs sm:text-sm text-slate-500">
-                Quickly send documents to your bookmarked printing stations
-              </p>
             </div>
-            <Link
-              to="/customer"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 transition"
-            >
-              <ArrowLeft size={14} />
-              <span>Send Document</span>
-            </Link>
           </div>
 
           {loading ? (
@@ -163,28 +153,14 @@ export default function SavedStationsPage() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary-100 text-primary-700">
-                          <User size={16} />
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
+                          {station.name ? station.name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <h2 className="truncate text-base font-bold text-slate-900 group-hover:text-primary-700 transition-colors">
                               {station.name}
                             </h2>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-bold border ${
-                                station.is_open
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                  : "bg-slate-100 text-slate-600 border-slate-200"
-                              }`}
-                            >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  station.is_open ? "bg-emerald-500" : "bg-slate-400"
-                                }`}
-                              />
-                              {station.is_open ? "Online" : "Offline"}
-                            </span>
                           </div>
 
                           {station.owner_email && (
@@ -197,11 +173,11 @@ export default function SavedStationsPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                    <div className="flex items-center gap-8 shrink-0 pt-2.5 sm:pt-0 border-t sm:border-t-0 border-slate-100">
                       <button
                         type="button"
                         onClick={() => navigate(`/customer?selectedStation=${station.id}`)}
-                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-primary-700 transition"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-primary-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-primary-700 transition"
                         title="Send documents to this station"
                       >
                         <Send size={13} />
@@ -211,7 +187,7 @@ export default function SavedStationsPage() {
                       <button
                         type="button"
                         onClick={() => requestRemoveSaved(station)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 shadow-sm hover:bg-red-50 hover:border-red-300 transition"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 shadow-sm hover:bg-red-50 hover:border-red-300 transition"
                         title="Delete from saved stations"
                       >
                         <Trash2 size={13} />

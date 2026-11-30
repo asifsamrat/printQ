@@ -27,7 +27,6 @@ import { getJobFileUrl } from "../../utils/apiConfig";
 import {
   formatColorMode,
   formatJobTimestamp,
-  getJobStatusBadge,
 } from "../../utils/formatters";
 
 interface ConfirmModalState {

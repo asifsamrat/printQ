@@ -28,7 +28,6 @@ import { getJobFileUrl } from "../../utils/apiConfig";
 import {
   formatColorMode,
   formatTimeOnly,
-  getJobStatusBadge,
 } from "../../utils/formatters";
 import {
   OperatorNavbar,
@@ -565,7 +564,6 @@ export default function OperatorDashboardPage() {
                       const showActionButtons = isFirst || hasSearch;
 
                       const receiveTimeFormatted = formatTimeOnly(job.created_at);
-                      const statusBadge = getJobStatusBadge(job.status);
 
                       return (
                         <div key={job.id} className={`space-y-2.5 ${isSecond ? "pt-5 sm:pt-6" : ""}`}>

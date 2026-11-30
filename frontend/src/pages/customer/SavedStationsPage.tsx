@@ -7,7 +7,6 @@ import {
   Send,
   Mail,
   RotateCw,
-  ArrowLeft,
 } from "lucide-react";
 
 import { getStations } from "../../api/stationApi";

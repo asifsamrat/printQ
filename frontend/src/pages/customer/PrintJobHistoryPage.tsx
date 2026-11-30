@@ -6,7 +6,6 @@ import {
   Trash2,
   CheckCircle2,
   Clock,
-  User,
   ExternalLink,
   RotateCw,
   FilePlus,
@@ -74,8 +73,8 @@ export default function PrintJobHistoryPage() {
       console.error("Failed to add files to job:", err);
       setError(
         err?.response?.data?.error ||
-          err?.message ||
-          "Failed to add files to the print queue."
+        err?.message ||
+        "Failed to add files to the print queue."
       );
     } finally {
       setAddingFilesJobId(null);
@@ -239,11 +238,10 @@ export default function PrintJobHistoryPage() {
     return (
       <div
         key={job.id}
-        className={`relative rounded-2xl border p-3.5 sm:p-5 transition ${
-          isQueueActive
-            ? "border-primary-200 bg-primary-50/25 shadow-sm"
-            : "border-slate-200 bg-white shadow-sm"
-        }`}
+        className={`relative rounded-2xl border p-3.5 sm:p-5 transition ${isQueueActive
+          ? "border-primary-200 bg-primary-50/25 shadow-sm"
+          : "border-slate-200 bg-white shadow-sm"
+          }`}
       >
         {/* Top right timestamp + three-dot menu */}
         <div className="absolute right-3 top-3 sm:right-3.5 sm:top-3.5 z-20 flex items-center gap-1.5 sm:gap-2">
@@ -328,9 +326,9 @@ export default function PrintJobHistoryPage() {
           <div className="min-w-0 flex-1 pr-24 sm:pr-28">
             {/* Station / Receiver Name + id pill + status pill */}
             <div className="flex items-center gap-2 min-w-0">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-primary-700">
-                <User size={15} />
-              </span>
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
+                {job.station_name ? job.station_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <p className="truncate text-sm sm:text-base font-bold text-primary-700">
                   {job.station_name}
@@ -338,11 +336,6 @@ export default function PrintJobHistoryPage() {
                 {jobId !== "—" && (
                   <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-2xs font-bold text-slate-600 shadow-sm select-none tabular-nums">
                     id:{jobId}
-                  </span>
-                )}
-                {!isCompletedList && (
-                  <span className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-2xs font-bold ${statusBadge.className}`}>
-                    {statusBadge.label}
                   </span>
                 )}
               </div>
@@ -363,16 +356,14 @@ export default function PrintJobHistoryPage() {
                     onClick={(e) => {
                       if (!fileUrl) e.preventDefault();
                     }}
-                    className={`flex items-center gap-2 rounded-lg px-2 py-1 -ml-2 max-w-full transition ${
-                      fileUrl ? "cursor-pointer hover:bg-primary-50/80 active:bg-primary-100" : ""
-                    }`}
+                    className={`flex items-center gap-2 rounded-lg px-2 py-1 -ml-2 max-w-full transition ${fileUrl ? "cursor-pointer hover:bg-primary-50/80 active:bg-primary-100" : ""
+                      }`}
                     title={fileUrl ? "Click to open full preview in new tab" : fName}
                   >
                     <FileFormatIcon fileName={fName} />
                     <span
-                      className={`truncate text-sm font-semibold transition-colors ${
-                        fileUrl ? "text-slate-900 hover:text-primary-700 hover:underline" : "text-slate-900"
-                      }`}
+                      className={`truncate text-sm font-semibold transition-colors ${fileUrl ? "text-slate-900 hover:text-primary-700 hover:underline" : "text-slate-900"
+                        }`}
                     >
                       {fName}
                     </span>
@@ -415,11 +406,10 @@ export default function PrintJobHistoryPage() {
               {/* Circular clock-inspired serial dial centered vertically & horizontally */}
               <div className="flex flex-col items-center justify-center mx-auto sm:mx-0">
                 <div
-                  className={`relative flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border-2 transition-all ${
-                    job.waiting_number
-                      ? "border-amber-400 bg-gradient-to-br from-amber-50 via-white to-amber-100/70 shadow-md shadow-amber-200/50 ring-2 ring-amber-100"
-                      : "border-primary-500 bg-gradient-to-br from-primary-50 via-white to-emerald-100/60 shadow-md shadow-primary-200/50 ring-2 ring-primary-100"
-                  }`}
+                  className={`relative flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full border-2 transition-all ${job.waiting_number
+                    ? "border-amber-400 bg-gradient-to-br from-amber-50 via-white to-amber-100/70 shadow-md shadow-amber-200/50 ring-2 ring-amber-100"
+                    : "border-primary-500 bg-gradient-to-br from-primary-50 via-white to-emerald-100/60 shadow-md shadow-primary-200/50 ring-2 ring-primary-100"
+                    }`}
                 >
                   <span className={`absolute top-1 left-1/2 -translate-x-1/2 h-1 w-0.5 rounded-full ${job.waiting_number ? "bg-amber-400" : "bg-primary-400"}`} />
                   <span className={`absolute bottom-1 left-1/2 -translate-x-1/2 h-1 w-0.5 rounded-full ${job.waiting_number ? "bg-amber-400" : "bg-primary-400"}`} />
@@ -428,9 +418,8 @@ export default function PrintJobHistoryPage() {
 
                   <div className="flex flex-col items-center justify-center text-center">
                     <span
-                      className={`text-xl sm:text-2xl font-black tracking-tight leading-none tabular-nums ${
-                        job.waiting_number ? "text-amber-700" : "text-primary-700"
-                      }`}
+                      className={`text-xl sm:text-2xl font-black tracking-tight leading-none tabular-nums ${job.waiting_number ? "text-amber-700" : "text-primary-700"
+                        }`}
                       title="Live Serial Position"
                     >
                       {liveSerial}
@@ -439,9 +428,8 @@ export default function PrintJobHistoryPage() {
                 </div>
 
                 <div
-                  className={`mt-1 text-2xs font-bold uppercase tracking-wider text-center ${
-                    job.waiting_number ? "text-amber-600" : "text-primary-600"
-                  }`}
+                  className={`mt-1 text-2xs font-bold uppercase tracking-wider text-center ${job.waiting_number ? "text-amber-600" : "text-primary-600"
+                    }`}
                 >
                   Serial
                 </div>
@@ -474,7 +462,7 @@ export default function PrintJobHistoryPage() {
               My Print Jobs
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-500">
-              Track your live serial position or manage recent documents
+              Track your live serial position
             </p>
           </div>
 
@@ -502,7 +490,7 @@ export default function PrintJobHistoryPage() {
                 to="/customer"
                 className="mt-4 inline-block rounded-xl bg-primary-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-primary-700 transition"
               >
-                Find a Station
+                Send Document
               </Link>
             </div>
           ) : (
@@ -576,7 +564,7 @@ export default function PrintJobHistoryPage() {
 
                 {completedJobs.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 p-6 text-center text-xs text-slate-500">
-                    No completed jobs yet. Finished prints will appear here.
+                    No print jobs completed yet.
                   </div>
                 ) : (
                   <div className="space-y-3.5">

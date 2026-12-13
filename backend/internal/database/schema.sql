@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS print_stations (
     address             TEXT         NOT NULL,
     phone               VARCHAR(20),
     is_open             BOOLEAN      NOT NULL DEFAULT TRUE,
+    bw_price_per_page   NUMERIC(10,2) NOT NULL DEFAULT 0,
+    color_price_per_page NUMERIC(10,2) NOT NULL DEFAULT 0,
     last_serial_number  INTEGER      NOT NULL DEFAULT 0,
     last_waiting_number INTEGER      NOT NULL DEFAULT 0,
     created_by          UUID         NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -67,6 +69,8 @@ CREATE TABLE IF NOT EXISTS print_stations (
 CREATE INDEX IF NOT EXISTS idx_print_stations_is_open ON print_stations(is_open);
 CREATE INDEX IF NOT EXISTS idx_print_stations_owner   ON print_stations(created_by);
 ALTER TABLE print_stations ALTER COLUMN is_open SET DEFAULT TRUE;
+ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS bw_price_per_page NUMERIC(10,2) NOT NULL DEFAULT 0;
+ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS color_price_per_page NUMERIC(10,2) NOT NULL DEFAULT 0;
 
 COMMENT ON TABLE  print_stations IS 'Printing stations owned by users; includes open/offline toggle and atomic queue counters.';
 COMMENT ON COLUMN print_stations.last_serial_number  IS 'Monotonic counter locked FOR UPDATE when assigning new print job serial numbers.';
@@ -92,7 +96,10 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     color_mode    VARCHAR(20) NOT NULL DEFAULT 'BLACK_WHITE',
     paper_size    VARCHAR(10) NOT NULL DEFAULT 'A4',
     double_sided  BOOLEAN     NOT NULL DEFAULT FALSE,
+    is_urgent     BOOLEAN     NOT NULL DEFAULT FALSE,
+    guest_name    VARCHAR(100),
     total_pages   INTEGER,
+    message       TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     called_at     TIMESTAMPTZ,
     started_at    TIMESTAMPTZ,
@@ -111,6 +118,9 @@ CREATE TABLE IF NOT EXISTS print_jobs (
 CREATE INDEX IF NOT EXISTS idx_print_jobs_station_status ON print_jobs(station_id, status);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_user           ON print_jobs(user_id);
 CREATE INDEX IF NOT EXISTS idx_print_jobs_created_at     ON print_jobs(created_at);
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS message TEXT;
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS is_urgent BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS guest_name VARCHAR(100);
 
 COMMENT ON TABLE  print_jobs IS 'Print requests ordered by per-station serial_number; NULL user_id supports guest uploads.';
 

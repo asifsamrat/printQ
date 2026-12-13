@@ -26,8 +26,11 @@ export interface WaitingListEntry {
 export interface OperatorStation {
   id: string;
   name: string;
+  description?: string;
   address: string;
   phone?: string;
   is_open: boolean;
+  bw_price_per_page?: number;
+  color_price_per_page?: number;
 }
 

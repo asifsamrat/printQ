@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mime/multipart"
 	"os"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -202,11 +203,24 @@ func (s *PrintJobService) CreateJobWithFiles(
 		ColorMode:   req.ColorMode,
 		PaperSize:   req.PaperSize,
 		DoubleSided: req.DoubleSided,
+		IsUrgent:    req.IsUrgent,
+	}
+
+	if userID == nil {
+		gName := strings.TrimSpace(req.GuestName)
+		if gName == "" {
+			gName = "Guest-" + strings.ToUpper(uuid.NewString()[:4])
+		}
+		job.UserName = &gName
 	}
 
 	if req.TotalPages > 0 {
 		totalPages := req.TotalPages
 		job.TotalPages = &totalPages
+	}
+	if req.Message != "" {
+		msg := req.Message
+		job.Message = &msg
 	}
 
 	if err := s.queueRepo.CreateQueuedJobWithFiles(ctx, job, files); err != nil {

@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "android",
+    "slug": "android",
+    "scheme": "com.printq.app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.printq.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-web-browser",
+      "expo-sharing",
+      "expo-camera"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "be822bb9-6a15-4e2e-8baa-b73528efa023"
+      }
+    }
+  }
+}

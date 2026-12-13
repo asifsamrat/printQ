@@ -26,6 +26,7 @@ type WaitingListEntry struct {
 	ColorMode    ColorMode      `json:"color_mode,omitempty"`
 	PaperSize    PaperSize      `json:"paper_size,omitempty"`
 	DoubleSided  bool           `json:"double_sided,omitempty"`
+	Message      *string        `json:"message,omitempty"`
 	JobStatus    PrintJobStatus `json:"job_status,omitempty"`
 	UserName     *string        `json:"user_name,omitempty"`
 	UserEmail    *string        `json:"user_email,omitempty"`

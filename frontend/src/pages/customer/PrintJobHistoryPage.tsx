@@ -9,6 +9,7 @@ import {
   ExternalLink,
   RotateCw,
   FilePlus,
+  Mail,
 } from "lucide-react";
 
 import {
@@ -42,6 +43,7 @@ export default function PrintJobHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [openMenuJobId, setOpenMenuJobId] = useState<string | null>(null);
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
   const [resendingJobId, setResendingJobId] = useState<string | null>(null);
   const [clearingAll, setClearingAll] = useState(false);
@@ -195,7 +197,14 @@ export default function PrintJobHistoryPage() {
     return () => clearInterval(interval);
   }, [user]);
 
-  const activeJobs = jobs.filter((j) => j.status !== "COMPLETED");
+  const activeJobs = jobs
+    .filter((j) => j.status !== "COMPLETED")
+    .sort((a, b) => {
+      const sa = a.serial_number ?? Number.MAX_SAFE_INTEGER;
+      const sb = b.serial_number ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+    });
   const completedJobs = jobs.filter((j) => j.status === "COMPLETED");
 
   const renderJobCard = (job: PrintJobTracking, idx: number, isCompletedList: boolean = false) => {
@@ -258,10 +267,12 @@ export default function PrintJobHistoryPage() {
               e.stopPropagation();
               setOpenMenuJobId(openMenuJobId === job.id ? null : job.id);
             }}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+            aria-label="Job actions"
+            aria-expanded={openMenuJobId === job.id}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition"
             title="Actions"
           >
-            <MoreVertical size={16} />
+            <MoreVertical size={16} aria-hidden="true" />
           </button>
 
           {openMenuJobId === job.id && (
@@ -327,20 +338,42 @@ export default function PrintJobHistoryPage() {
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
                 {job.station_name ? job.station_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <p className="truncate text-sm sm:text-base font-bold text-primary-700">
-                  {job.station_name}
-                </p>
-                {jobId !== "—" && (
-                  <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-2xs font-bold text-slate-600 shadow-sm select-none tabular-nums">
-                    id:{jobId}
-                  </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <p className="truncate text-sm sm:text-base font-bold text-black">
+                    {job.station_name}
+                  </p>
+                  {jobId !== "—" && (
+                    <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-2xs font-bold text-slate-600 shadow-sm select-none tabular-nums">
+                      id:{jobId}
+                    </span>
+                  )}
+                </div>
+                {job.station_email && (
+                  <p className="mt-0.5 flex items-center gap-1 truncate text-2xs font-medium text-black">
+                    <Mail size={11} className="shrink-0 text-black" />
+                    <span className="truncate">{job.station_email}</span>
+                  </p>
                 )}
               </div>
             </div>
 
-            {/* File(s) vertical list */}
-            <div className="mt-2.5 flex flex-col items-start gap-1.5 pl-9">
+            <div className="mt-2.5 pl-9">
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedDetails((prev) => ({ ...prev, [job.id]: !prev[job.id] }))
+                }
+                className="text-2xs font-semibold text-primary-700 hover:underline"
+              >
+                {expandedDetails[job.id] ? "Hide Details" : "Show Details"}
+              </button>
+            </div>
+
+            {expandedDetails[job.id] && (
+              <>
+                {/* File(s) vertical list */}
+                <div className="mt-2 flex flex-col items-start gap-1.5 pl-9">
               {fileNamesList.map((fName, fIdx) => {
                 const matchedFile = job.files?.find((f) => f.original_filename === fName) || job.files?.[fIdx];
                 const fileUrl = matchedFile?.id ? getJobFileUrl(matchedFile.id) : undefined;
@@ -387,6 +420,15 @@ export default function PrintJobHistoryPage() {
                 </>
               )}
             </div>
+
+                {(job as any).message && (
+                  <p className="mt-2 ml-9 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
+                    <span className="font-semibold text-slate-700">Note:</span>{" "}
+                    {(job as any).message}
+                  </p>
+                )}
+              </>
+            )}
           </div>
 
           {isCompletedList ? null : isNotDeliveredOffline ? (

@@ -9,9 +9,7 @@ export interface PrintJobHistoryResponse {
   jobs: PrintJobTracking[];
 }
 
-export async function createPrintJob(
-  data: CreatePrintJobRequest
-): Promise<PrintJob> {
+export async function createPrintJob(data: CreatePrintJobRequest): Promise<PrintJob> {
   const formData = new FormData();
 
   formData.append("station_id", data.station_id);
@@ -19,9 +17,16 @@ export async function createPrintJob(
   formData.append("color_mode", data.color_mode);
   formData.append("paper_size", data.paper_size);
   formData.append("double_sided", String(data.double_sided));
+  formData.append("is_urgent", String(Boolean(data.is_urgent)));
+  if ((data as any).guest_name) {
+    formData.append("guest_name", String((data as any).guest_name));
+  }
 
   if (data.total_pages !== undefined) {
     formData.append("total_pages", String(data.total_pages));
+  }
+  if ((data as any).message) {
+    formData.append("message", String((data as any).message));
   }
 
   data.files.forEach((f) => {

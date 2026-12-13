@@ -17,7 +17,7 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Clear stale session state if an authenticated request is rejected with 401 Unauthorized.
+// Clear session state: authenticated request is rejected with 401 Unauthorized.
 api.interceptors.response.use((response) => response, (error) => {
   const status = error?.response?.status;
   const hadAuthHeader = Boolean(error?.config?.headers?.Authorization);

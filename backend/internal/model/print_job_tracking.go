@@ -13,6 +13,7 @@ type PrintJobTrackingResponse struct {
 	ID            string                 `json:"id"`
 	StationID     string                 `json:"station_id"`
 	StationName   string                 `json:"station_name"`
+	StationEmail  *string                `json:"station_email,omitempty"`
 	StationIsOpen bool                   `json:"station_is_open"`
 	FileName      *string                `json:"file_name,omitempty"`
 	FileNames     []string               `json:"file_names,omitempty"`
@@ -30,6 +31,7 @@ type PrintJobTrackingResponse struct {
 	PaperSize   PaperSize `json:"paper_size"`
 	DoubleSided bool      `json:"double_sided"`
 	TotalPages  *int      `json:"total_pages,omitempty"`
+	Message     *string   `json:"message,omitempty"`
 
 	CreatedAt   time.Time  `json:"created_at"`
 	CalledAt    *time.Time `json:"called_at,omitempty"`

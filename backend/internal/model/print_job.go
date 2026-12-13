@@ -47,7 +47,9 @@ type PrintJob struct {
 	ColorMode   ColorMode `json:"color_mode"`
 	PaperSize   PaperSize `json:"paper_size"`
 	DoubleSided bool      `json:"double_sided"`
+	IsUrgent    bool      `json:"is_urgent"`
 	TotalPages  *int      `json:"total_pages,omitempty"`
+	Message     *string   `json:"message,omitempty"`
 
 	CreatedAt   time.Time  `json:"created_at"`
 	CalledAt    *time.Time `json:"called_at,omitempty"`
@@ -73,7 +75,10 @@ type CreatePrintJobRequest struct {
 	ColorMode   ColorMode `form:"color_mode" binding:"required"`
 	PaperSize   PaperSize `form:"paper_size" binding:"required"`
 	DoubleSided bool      `form:"double_sided"`
+	IsUrgent    bool      `form:"is_urgent"`
+	GuestName   string    `form:"guest_name"`
 	TotalPages  int       `form:"total_pages"`
+	Message     string    `form:"message"`
 }
 
 type StationSummaryResponse struct {

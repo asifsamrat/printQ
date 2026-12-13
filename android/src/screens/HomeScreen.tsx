@@ -1,0 +1,652 @@
+import React, { useCallback, useState } from 'react';
+import {
+  Alert,
+  FlatList,
+  Image,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
+import { Ionicons } from '@expo/vector-icons';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { getJobTracking, getMyJobs } from '../api/printJobs';
+import { JobCard } from '../components/JobCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { DocumentViewerModal } from '../components/DocumentViewerModal';
+import { DocumentScannerModal } from '../components/DocumentScannerModal';
+import { PdfThumbnail } from '../components/PdfThumbnail';
+import {
+  getLocalJobs,
+  isActiveQueueJob,
+  mergeLiveJobsWithLocal,
+} from '../utils/localJobs';
+import { getSavedFiles, SavedLocalFile, saveLocalFile } from '../utils/savedFiles';
+import { useAuth } from '../context/AuthContext';
+import { colors, radii, spacing, typography } from '../theme/theme';
+import { PrintJobTracking } from '../types/api';
+import { RootStackParamList } from '../navigation/types';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'HomeTab'>;
+
+export function HomeScreen({ navigation }: Props) {
+  const { hasBackendSession, guestJobIds } = useAuth();
+  const [search, setSearch] = useState('');
+  const [recentJobs, setRecentJobs] = useState<PrintJobTracking[]>([]);
+  const [savedFiles, setSavedFiles] = useState<SavedLocalFile[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [importedFile, setImportedFile] = useState<{
+    uri: string;
+    name: string;
+    mimeType?: string;
+  } | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  const loadRecent = useCallback(async () => {
+    try {
+      const [localFiles, cachedJobs] = await Promise.all([
+        getSavedFiles(),
+        getLocalJobs(),
+      ]);
+      setSavedFiles(localFiles);
+      setRecentJobs(cachedJobs.slice(0, 10));
+
+      // Only connect to backend for active live queue updates
+      if (hasBackendSession) {
+        const live = await getMyJobs();
+        if (Array.isArray(live)) {
+          const merged = await mergeLiveJobsWithLocal(live);
+          setRecentJobs(merged.slice(0, 10));
+        }
+      } else {
+        const activeIds = Array.from(
+          new Set([
+            ...guestJobIds,
+            ...cachedJobs.filter(isActiveQueueJob).map((j) => j.id),
+          ])
+        ).slice(0, 10);
+
+        if (activeIds.length > 0) {
+          const tracked = await Promise.all(
+            activeIds.map(async (id) => {
+              try {
+                return await getJobTracking(id);
+              } catch {
+                return null;
+              }
+            })
+          );
+          const valid = tracked.filter((j): j is PrintJobTracking => j !== null);
+          if (valid.length > 0) {
+            const merged = await mergeLiveJobsWithLocal(valid);
+            setRecentJobs(merged.slice(0, 10));
+          }
+        }
+      }
+    } catch {
+      // Offline — keep locally saved files and cached queue/jobs
+    } finally {
+      setRefreshing(false);
+    }
+  }, [hasBackendSession, guestJobIds]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadRecent();
+    }, [loadRecent])
+  );
+
+  const handleScanDocument = () => {
+    setScannerOpen(true);
+  };
+
+  const activeQueueJobs = recentJobs.filter(
+    (j) =>
+      j.status === 'QUEUED' ||
+      j.status === 'CALLED' ||
+      j.status === 'PRINTING' ||
+      j.status === 'OWNER_ABSENT'
+  );
+
+  const filteredFiles = recentJobs.filter((job) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    const names = [job.file_name, ...(job.file_names || [])]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return names.includes(q);
+  });
+
+  const handleImportFile = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      multiple: false,
+      copyToCacheDirectory: true,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      const asset = result.assets[0];
+      const file = {
+        uri: asset.uri,
+        name: asset.name,
+        mimeType: asset.mimeType,
+      };
+      const saved = await saveLocalFile(file);
+      setSavedFiles((prev) => [saved, ...prev]);
+      setImportedFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+    }
+  };
+
+  const handleImportImage = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Allow photo library access to import images.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.9,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      const asset = result.assets[0];
+      const file = {
+        uri: asset.uri,
+        name: asset.fileName || `Image_${Date.now()}.jpg`,
+        mimeType: asset.mimeType || 'image/jpeg',
+      };
+      const saved = await saveLocalFile(file);
+      setSavedFiles((prev) => [saved, ...prev]);
+      setImportedFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+    }
+  };
+
+  const tools = [
+    {
+      label: 'Scan',
+      icon: 'scan-outline' as const,
+      bg: colors.primary,
+      fg: '#FFFFFF',
+      onPress: handleScanDocument,
+    },
+    {
+      label: 'PDF to Word',
+      icon: 'document-text-outline' as const,
+      bg: colors.danger,
+      fg: '#FFFFFF',
+      onPress: handleImportFile,
+    },
+    {
+      label: 'Word to PDF',
+      icon: 'document-outline' as const,
+      bg: colors.info,
+      fg: '#FFFFFF',
+      onPress: handleImportFile,
+    },
+    {
+      label: 'Import File',
+      icon: 'folder-open-outline' as const,
+      bg: colors.warning,
+      fg: '#FFFFFF',
+      onPress: handleImportFile,
+    },
+    {
+      label: 'Import Image',
+      icon: 'image-outline' as const,
+      bg: colors.success,
+      fg: '#FFFFFF',
+      onPress: handleImportImage,
+    },
+  ];
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.searchRow}>
+        <View style={styles.searchBox}>
+          <Ionicons name="search" size={18} color={colors.textMuted} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search files..."
+            placeholderTextColor={colors.textMuted}
+            value={search}
+            onChangeText={setSearch}
+            accessibilityLabel="Search files"
+            returnKeyType="search"
+          />
+          {search.length > 0 && (
+            <TouchableOpacity
+              onPress={() => setSearch('')}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+            >
+              <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+            </TouchableOpacity>
+          )}
+        </View>
+        <TouchableOpacity
+          style={styles.sendFileBtn}
+          onPress={() => navigation.navigate('StationsTab')}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Send file to print station"
+        >
+          <Ionicons name="send" size={15} color="#FFFFFF" />
+          <Text style={styles.sendFileText}>Send File</Text>
+        </TouchableOpacity>
+      </View>
+
+      <FlatList
+        data={filteredFiles}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              loadRecent();
+            }}
+            colors={[colors.primary]}
+          />
+        }
+        ListHeaderComponent={
+          <View style={styles.headerBlock}>
+            <Text style={styles.sectionTitle}>Tools</Text>
+            <View style={styles.toolsGrid}>
+              {tools.map((tool) => (
+                <TouchableOpacity
+                  key={tool.label}
+                  style={styles.toolCard}
+                  onPress={tool.onPress}
+                  activeOpacity={0.75}
+                >
+                  <View style={[styles.toolIcon, { backgroundColor: tool.bg }]}>
+                    <Ionicons name={tool.icon} size={22} color={tool.fg} />
+                  </View>
+                  <Text style={styles.toolLabel}>{tool.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.sectionTitle}>Queue</Text>
+            {activeQueueJobs.length > 0 ? (
+              <View style={styles.queueList}>
+                {activeQueueJobs.map((job) => {
+                  const isWaiting = job.waiting_number != null;
+                  const livePos = isWaiting
+                    ? `W${job.waiting_number}`
+                    : job.queue_position != null
+                      ? `${job.queue_position}`
+                      : job.serial_number != null
+                        ? `${job.serial_number}`
+                        : '—';
+                  const tickColor = isWaiting ? '#FBBF24' : '#34D399';
+
+                  return (
+                    <TouchableOpacity
+                      key={job.id}
+                      style={styles.queueCard}
+                      onPress={() => navigation.navigate('MyJobsTab')}
+                      activeOpacity={0.75}
+                    >
+                      <View
+                        style={[
+                          styles.dialCircle,
+                          isWaiting ? styles.dialCircleWaiting : styles.dialCircleActive,
+                        ]}
+                      >
+                        <View style={[styles.tickTop, { backgroundColor: tickColor }]} />
+                        <View style={[styles.tickBottom, { backgroundColor: tickColor }]} />
+                        <View style={[styles.tickLeft, { backgroundColor: tickColor }]} />
+                        <View style={[styles.tickRight, { backgroundColor: tickColor }]} />
+                        <Text
+                          style={[
+                            styles.dialNumber,
+                            { color: isWaiting ? '#B45309' : colors.primaryDark },
+                          ]}
+                        >
+                          {livePos}
+                        </Text>
+                      </View>
+                      <Text style={styles.queueFileName} numberOfLines={1}>
+                        {job.file_name || job.file_names?.[0] || 'Document'}
+                      </Text>
+                      <StatusBadge status={job.status} />
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={styles.queueEmpty}>
+                <Text style={typography.caption}>No active jobs in queue</Text>
+              </View>
+            )}
+
+            <Text style={styles.sectionTitle}>Recent Activity</Text>
+            {savedFiles
+              .filter((f) =>
+                !search.trim()
+                  ? true
+                  : f.name.toLowerCase().includes(search.trim().toLowerCase())
+              )
+              .slice(0, 5)
+              .map((f) => {
+                const lower = f.name.toLowerCase();
+                const isPdf = f.mimeType?.includes('pdf') || lower.endsWith('.pdf');
+                const isImage =
+                  f.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(lower);
+                return (
+                  <TouchableOpacity
+                    key={f.id}
+                    style={styles.activityCard}
+                    onPress={() =>
+                      setImportedFile({ uri: f.uri, name: f.name, mimeType: f.mimeType })
+                    }
+                    activeOpacity={0.75}
+                  >
+                    <View style={styles.activityThumb}>
+                      {isImage ? (
+                        <Image source={{ uri: f.uri }} style={styles.activityThumbImg} />
+                      ) : isPdf ? (
+                        <PdfThumbnail uri={f.uri} />
+                      ) : (
+                        <Ionicons name="document-outline" size={22} color={colors.textMuted} />
+                      )}
+                    </View>
+                    <View style={styles.activityBody}>
+                      <Text style={styles.activityTitle} numberOfLines={1}>
+                        {f.name}
+                      </Text>
+                      <Text style={styles.activityMeta}>
+                        Imported · {new Date(f.createdAt).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+          </View>
+        }
+        renderItem={({ item }) => (
+          <JobCard
+            job={item}
+            onPress={() => navigation.navigate('MyJobsTab')}
+          />
+        )}
+        ListEmptyComponent={
+          savedFiles.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="document-outline" size={36} color={colors.textMuted} />
+              <Text style={[typography.body, styles.emptyText]}>No recent activity</Text>
+            </View>
+          ) : undefined
+        }
+      />
+
+      <TouchableOpacity
+        style={styles.cameraFab}
+        onPress={handleScanDocument}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel="Scan document with camera"
+      >
+        <Ionicons name="camera" size={26} color="#FFFFFF" />
+      </TouchableOpacity>
+
+      <DocumentViewerModal
+        file={importedFile}
+        onClose={() => setImportedFile(null)}
+        onPrint={() => {
+          setImportedFile(null);
+          navigation.navigate('StationsTab');
+        }}
+      />
+
+      <DocumentScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={(saved) => {
+          setSavedFiles((prev) => [saved, ...prev]);
+          setImportedFile({
+            uri: saved.uri,
+            name: saved.name,
+            mimeType: saved.mimeType,
+          });
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    margin: spacing.lg,
+    marginBottom: spacing.sm,
+    gap: spacing.sm,
+  },
+  searchBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    height: 44,
+    gap: spacing.sm,
+  },
+  sendFileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: spacing.md,
+    height: 44,
+    borderRadius: radii.md,
+  },
+  sendFileText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    color: colors.text,
+  },
+  list: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: 96,
+  },
+  headerBlock: {
+    marginBottom: spacing.sm,
+  },
+  sectionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textSecondary,
+    marginTop: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  toolsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  toolCard: {
+    width: '31.5%',
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    paddingVertical: spacing.md,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.xs,
+  },
+  toolIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  queueList: {
+    gap: spacing.sm,
+  },
+  queueCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: spacing.md,
+  },
+  dialCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  dialCircleActive: {
+    borderColor: colors.primary,
+    backgroundColor: '#ECFDF5',
+  },
+  dialCircleWaiting: {
+    borderColor: '#F59E0B',
+    backgroundColor: '#FFFBEB',
+  },
+  tickTop: {
+    position: 'absolute',
+    top: 3,
+    width: 2,
+    height: 3,
+    borderRadius: 1,
+  },
+  tickBottom: {
+    position: 'absolute',
+    bottom: 3,
+    width: 2,
+    height: 3,
+    borderRadius: 1,
+  },
+  tickLeft: {
+    position: 'absolute',
+    left: 3,
+    width: 3,
+    height: 2,
+    borderRadius: 1,
+  },
+  tickRight: {
+    position: 'absolute',
+    right: 3,
+    width: 3,
+    height: 2,
+    borderRadius: 1,
+  },
+  dialNumber: {
+    fontSize: 15,
+    fontWeight: '900',
+  },
+  queueFileName: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  queueEmpty: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  activityCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    padding: spacing.sm + 2,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: spacing.xs + 2,
+    gap: spacing.md,
+  },
+  activityThumb: {
+    width: 50,
+    height: 50,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  activityThumbImg: {
+    width: '100%',
+    height: '100%',
+  },
+  activityBody: {
+    flex: 1,
+    gap: 2,
+  },
+  activityTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  activityMeta: {
+    fontSize: 12,
+    color: colors.textMuted,
+  },
+  emptyBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 48,
+    gap: spacing.sm,
+  },
+  emptyText: {
+    color: colors.textSecondary,
+  },
+  cameraFab: {
+    position: 'absolute',
+    right: spacing.xl,
+    bottom: spacing.xl,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+});

@@ -82,7 +82,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
     }
   };
 
-  // Close desktop dropdown on outside click
+  // Close desktop dropdown on outside click and Escape key
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (
@@ -98,9 +98,19 @@ export default function CustomerNavbar({ onSendClick }: Props) {
         setMobileMenuOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setDropdownOpen(false);
+        setMobileMenuOpen(false);
+        setProfileModalOpen(false);
+        setSettingsModalOpen(false);
+      }
+    }
     document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, []);
 
@@ -125,7 +135,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 bg-slate-100">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-3 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
           {/* Brand / Logo */}
           <Link
@@ -188,7 +198,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                     <button
                       type="button"
                       onClick={() => setDropdownOpen((prev) => !prev)}
-                      className="flex items-center gap-1.5 rounded-full p-1 transition hover:ring-2 hover:ring-primary-500/20 focus:outline-none"
+                      className="flex items-center gap-1.5 rounded-full p-1 transition hover:ring-2 hover:ring-primary-500/20 focus-visible:ring-2 focus-visible:ring-primary-500"
                       aria-expanded={dropdownOpen}
                       aria-label="User profile menu"
                     >
@@ -292,7 +302,7 @@ export default function CustomerNavbar({ onSendClick }: Props) {
                   <button
                     type="button"
                     onClick={() => setMobileMenuOpen((prev) => !prev)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-primary-500"
                     aria-expanded={mobileMenuOpen}
                     aria-label="Toggle mobile navigation menu"
                   >
@@ -404,24 +414,36 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
       {/* Profile Modal - Clean read-only view of name and email */}
       {profileModalOpen && user && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          onClick={() => setProfileModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="customer-profile-title"
+            className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
-                  <UserIcon size={20} />
+                  <UserIcon size={20} aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Profile</h3>
+                  <h3 id="customer-profile-title" className="text-base font-bold text-slate-900">
+                    Profile
+                  </h3>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setProfileModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+                aria-label="Close profile dialog"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition"
               >
-                <X size={18} />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
 
@@ -494,25 +516,37 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
       {/* Settings Modal - Rendered outside header at screen center */}
       {settingsModalOpen && user && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200">
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          onClick={() => setSettingsModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="customer-settings-title"
+            className="relative w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
-                  <Settings size={20} />
+                  <Settings size={20} aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Settings</h3>
+                  <h3 id="customer-settings-title" className="text-base font-bold text-slate-900">
+                    Settings
+                  </h3>
                   <p className="text-xs text-slate-500">Update your name</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSettingsModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+                aria-label="Close settings dialog"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition"
               >
-                <X size={18} />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
 
@@ -531,18 +565,22 @@ export default function CustomerNavbar({ onSendClick }: Props) {
 
               {/* Editable Name */}
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
+                <label
+                  htmlFor="settings-full-name"
+                  className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1"
+                >
                   Full Name
                 </label>
                 <div className="relative">
-                  <UserIcon size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <UserIcon size={15} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
+                    id="settings-full-name"
                     type="text"
                     required
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
                     placeholder="Enter your name"
-                    className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-3.5 text-sm font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+                    className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-3.5 text-sm font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
                   />
                 </div>
               </div>

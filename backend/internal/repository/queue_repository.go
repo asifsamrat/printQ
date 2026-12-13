@@ -89,6 +89,11 @@ func (r *QueueRepository) CreateQueuedJobWithFiles(
 
 	job.SerialNumber = &nextSerial
 
+	var guestName *string
+	if job.UserID == nil && job.UserName != nil && *job.UserName != "" {
+		guestName = job.UserName
+	}
+
 	err = tx.QueryRow(
 		ctx,
 		`
@@ -101,10 +106,13 @@ func (r *QueueRepository) CreateQueuedJobWithFiles(
 			color_mode,
 			paper_size,
 			double_sided,
-			total_pages
+			is_urgent,
+			guest_name,
+			total_pages,
+			message
 		)
 		VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
 		)
 		RETURNING
 			id,
@@ -119,7 +127,10 @@ func (r *QueueRepository) CreateQueuedJobWithFiles(
 		job.ColorMode,
 		job.PaperSize,
 		job.DoubleSided,
+		job.IsUrgent,
+		guestName,
 		job.TotalPages,
+		job.Message,
 	).Scan(
 		&job.ID,
 		&job.CreatedAt,
@@ -185,7 +196,7 @@ func (r *QueueRepository) GetQueue(
 		SELECT
 			p.id,
 			p.user_id,
-			u.name AS user_name,
+			COALESCE(u.name, p.guest_name) AS user_name,
 			u.email AS user_email,
 			p.station_id,
 			p.serial_number,
@@ -194,7 +205,9 @@ func (r *QueueRepository) GetQueue(
 			p.color_mode,
 			p.paper_size,
 			p.double_sided,
+			p.is_urgent,
 			p.total_pages,
+			p.message,
 			p.created_at,
 			p.called_at,
 			p.started_at,
@@ -251,7 +264,9 @@ func (r *QueueRepository) GetQueue(
 			&job.ColorMode,
 			&job.PaperSize,
 			&job.DoubleSided,
+			&job.IsUrgent,
 			&job.TotalPages,
+			&job.Message,
 			&job.CreatedAt,
 			&job.CalledAt,
 			&job.StartedAt,
@@ -921,8 +936,9 @@ func (r *QueueRepository) GetWaitingList(
 			p.color_mode,
 			p.paper_size,
 			p.double_sided,
+			p.message,
 			p.status,
-			u.name,
+			COALESCE(u.name, p.guest_name),
 			u.email,
 			f.original_filename,
 			f.file_names,
@@ -979,6 +995,7 @@ func (r *QueueRepository) GetWaitingList(
 			&entry.ColorMode,
 			&entry.PaperSize,
 			&entry.DoubleSided,
+			&entry.Message,
 			&entry.JobStatus,
 			&entry.UserName,
 			&entry.UserEmail,
@@ -1101,6 +1118,7 @@ const trackingSelectBase = `
 		p.id,
 		p.station_id,
 		s.name AS station_name,
+		so.email AS station_email,
 		s.is_open AS station_is_open,
 		f.original_filename,
 		f.file_names,
@@ -1113,6 +1131,7 @@ const trackingSelectBase = `
 		p.paper_size,
 		p.double_sided,
 		p.total_pages,
+		p.message,
 		p.created_at,
 		p.called_at,
 		p.started_at,
@@ -1142,6 +1161,7 @@ const trackingSelectBase = `
 		) AS queue_count
 	FROM print_jobs p
 	JOIN print_stations s ON s.id = p.station_id
+	LEFT JOIN users so ON so.id = s.created_by
 	LEFT JOIN waiting_list w ON w.print_job_id = p.id
 	LEFT JOIN LATERAL (
 		SELECT
@@ -1314,6 +1334,7 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		&job.ID,
 		&job.StationID,
 		&job.StationName,
+		&job.StationEmail,
 		&job.StationIsOpen,
 		&originalFilename,
 		&fileNames,
@@ -1326,6 +1347,7 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		&job.PaperSize,
 		&job.DoubleSided,
 		&totalPages,
+		&job.Message,
 		&job.CreatedAt,
 		&job.CalledAt,
 		&job.StartedAt,

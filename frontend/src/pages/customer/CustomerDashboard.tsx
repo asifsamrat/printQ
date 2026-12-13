@@ -51,9 +51,12 @@ export default function CustomerDashboard() {
   // Embedded File Selection & Options (Supports Multiple Files)
   const [files, setFiles] = useState<File[]>([]);
   const [copies, setCopies] = useState(1);
+  const [customCopies, setCustomCopies] = useState(false);
   const [colorMode, setColorMode] = useState<ColorMode>("BLACK_WHITE");
   const [paperSize, setPaperSize] = useState<PaperSize>("A4");
   const [doubleSided, setDoubleSided] = useState(false);
+  const [isUrgent, setIsUrgent] = useState(false);
+  const [noteMessage, setNoteMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadError, setUploadError] = useState("");
 
@@ -251,6 +254,20 @@ export default function CustomerDashboard() {
     try {
       setSubmitting(true);
 
+      let guestName: string | undefined;
+      if (!user) {
+        try {
+          let stored = localStorage.getItem("printq_guest_name");
+          if (!stored) {
+            stored = `Guest-${Math.floor(1000 + Math.random() * 9000)}`;
+            localStorage.setItem("printq_guest_name", stored);
+          }
+          guestName = stored;
+        } catch {
+          guestName = `Guest-${Math.floor(1000 + Math.random() * 9000)}`;
+        }
+      }
+
       // Send all files under a single print job in one queue
       const job = await createPrintJob({
         station_id: selectedStation.id,
@@ -258,8 +275,11 @@ export default function CustomerDashboard() {
         color_mode: colorMode,
         paper_size: paperSize,
         double_sided: doubleSided,
+        is_urgent: isUrgent,
+        guest_name: guestName,
+        message: noteMessage.trim() || undefined,
         files: files,
-      });
+      } as any);
 
       // Save guest job if unauthenticated
       if (!user && job?.id) {
@@ -300,7 +320,7 @@ export default function CustomerDashboard() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
+    <div className="min-h-screen flex flex-col bg-slate-100">
       <CustomerNavbar onSendClick={handleSendClick} />
 
       <main className="flex-1 mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-8 lg:px-8 w-full">
@@ -313,7 +333,7 @@ export default function CustomerDashboard() {
               </h1>
             </div>
 
-            <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
+            <section className="rounded-2xl bg-white p-4 sm:p-6 shadow-sm">
               {stationsError && (
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
                   <div className="flex items-center gap-2 min-w-0">
@@ -332,56 +352,22 @@ export default function CustomerDashboard() {
               )}
 
               <form onSubmit={handleSendDocument} className="space-y-5">
-                {/* From: Current User / Sender */}
-                <div className="flex items-center gap-3 sm:gap-4">
-                  <label className="w-12 sm:w-14 shrink-0 text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
-                    From:
-                  </label>
-                  <div className="flex-1 flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3 shadow-sm min-w-0">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-primary-700 to-emerald-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-primary-100 select-none">
-                        {user?.name ? user.name.trim().charAt(0).toUpperCase() : <User size={14} className="text-white" />}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-xs sm:text-sm font-bold text-slate-900">
-                          {user?.name || user?.email || "Guest"}
-                        </p>
-                        {user?.email && user?.name && (
-                          <p className="truncate text-2xs text-slate-500 font-medium flex items-center gap-1 mt-0.5">
-                            <Mail size={11} className="shrink-0 text-slate-400" />
-                            <span className="truncate">{user.email}</span>
-                          </p>
-                        )}
-                        {!user && (
-                          <p className="text-2xs text-slate-400 font-medium mt-0.5">
-                            Sending as guest
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    {!user && (
-                      <Link
-                        to="/login"
-                        className="shrink-0 rounded-lg border border-primary-200 bg-white px-2.5 py-1 text-2xs font-bold text-primary-700 hover:bg-primary-50 transition shadow-xs"
-                      >
-                        Sign In
-                      </Link>
-                    )}
-                  </div>
-                </div>
-
                 {/* To: Search Printing Station */}
                 <div className="space-y-2">
                   <div className="flex items-center gap-3 sm:gap-4">
-                    <label className="w-12 sm:w-14 shrink-0 text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700">
+                    <label
+                      htmlFor="station-search-input"
+                      className="w-12 sm:w-14 shrink-0 text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700"
+                    >
                       To:
                     </label>
 
                     {/* Search input with dynamic popup suggestions and right-side Saved shortcut */}
                     <div ref={searchContainerRef} className="relative flex-1 flex items-center gap-2 min-w-0">
                       <div className="relative min-w-0 flex-1">
-                        <Search size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors ${highlightSearch ? "text-primary-600" : "text-slate-400"}`} />
+                        <Search size={16} aria-hidden="true" className={`absolute left-3.5 top-1/2 -translate-y-1/2 transition-colors ${highlightSearch ? "text-primary-600" : "text-slate-400"}`} />
                         <input
+                          id="station-search-input"
                           ref={searchInputRef}
                           type="text"
                           value={stationSearch}
@@ -397,7 +383,7 @@ export default function CustomerDashboard() {
                           placeholder="Search email or name..."
                           className={`w-full rounded-xl border py-2.5 pl-10 pr-8 text-xs sm:text-sm font-medium text-slate-800 shadow-sm outline-none transition-all duration-300 ${highlightSearch
                             ? "border-primary-500 bg-primary-50/30 ring-4 ring-primary-400/50 scale-[1.01]"
-                            : "border-slate-300 bg-white focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                            : "border-slate-300 bg-white focus:border-primary-500 focus:ring-2 focus:ring-primary-200"
                             }`}
                         />
                         {stationSearch && (
@@ -407,9 +393,10 @@ export default function CustomerDashboard() {
                               setStationSearch("");
                               setShowSuggestions(false);
                             }}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                            aria-label="Clear station search"
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700"
                           >
-                            <X size={14} />
+                            <X size={14} aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -594,32 +581,33 @@ export default function CustomerDashboard() {
                         {files.map((singleFile, index) => (
                           <div
                             key={`${singleFile.name}-${index}`}
-                            onClick={() => handleOpenFilePreview(singleFile)}
-                            className="group flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-white p-2.5 sm:p-3 transition hover:border-primary-400 hover:bg-slate-50/80 shadow-sm"
+                            className="group flex items-center justify-between rounded-xl border border-slate-200 bg-white p-2 sm:p-2.5 transition hover:border-primary-400 hover:bg-slate-50/80 shadow-sm"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenFilePreview(singleFile)}
+                              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg p-0.5 focus-visible:ring-2 focus-visible:ring-primary-500"
+                            >
                               <FileFormatIcon fileName={singleFile.name} />
 
                               <div className="min-w-0 flex-1">
                                 <p className="truncate text-xs sm:text-sm font-semibold text-slate-900 group-hover:text-primary-700 transition-colors">
                                   {singleFile.name}
                                 </p>
-                                <p className="text-2xs text-slate-400">
+                                <p className="text-2xs text-slate-500">
                                   {(singleFile.size / 1024 / 1024).toFixed(2)} MB
                                 </p>
                               </div>
-                            </div>
+                            </button>
 
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeFile(index);
-                              }}
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition ml-2 shrink-0"
+                              onClick={() => removeFile(index)}
+                              aria-label={`Remove ${singleFile.name}`}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 transition ml-2 shrink-0"
                               title="Remove this file"
                             >
-                              <X size={15} />
+                              <X size={15} aria-hidden="true" />
                             </button>
                           </div>
                         ))}
@@ -640,59 +628,155 @@ export default function CustomerDashboard() {
                 {/* Print Preferences (3 columns side by side on mobile and desktop) */}
                 <div className="grid grid-cols-3 gap-2 sm:gap-3 text-xs">
                   <div className="min-w-0">
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Copies">
+                    <label
+                      htmlFor="job-copies-input"
+                      className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate"
+                      title="Copies"
+                    >
                       Copies
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={copies}
-                      onChange={(e) => setCopies(Math.max(1, parseInt(e.target.value) || 1))}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
-                    />
+                    {customCopies ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          id="job-copies-input"
+                          type="number"
+                          min={1}
+                          max={1000}
+                          value={copies}
+                          onChange={(e) => setCopies(Math.max(1, parseInt(e.target.value) || 1))}
+                          className="w-full rounded-xl border border-primary-500 bg-white px-2 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setCustomCopies(false)}
+                          className="shrink-0 rounded-lg border border-slate-200 px-2 py-2 text-2xs text-slate-600 hover:bg-slate-100"
+                          title="Back to list"
+                        >
+                          List
+                        </button>
+                      </div>
+                    ) : (
+                      <select
+                        id="job-copies-input"
+                        value={copies <= 10 ? String(copies) : "custom"}
+                        onChange={(e) => {
+                          if (e.target.value === "custom") {
+                            setCustomCopies(true);
+                          } else {
+                            setCopies(parseInt(e.target.value, 10));
+                          }
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                      >
+                        {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                          <option key={n} value={String(n)}>
+                            {n}
+                          </option>
+                        ))}
+                        <option value="custom">Custom</option>
+                      </select>
+                    )}
                   </div>
 
                   <div className="min-w-0">
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Color Mode">
-                      Color Mode
+                    <label
+                      htmlFor="job-color-select"
+                      className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate"
+                      title="Color"
+                    >
+                      Color
                     </label>
                     <select
+                      id="job-color-select"
                       value={colorMode}
                       onChange={(e) => setColorMode(e.target.value as ColorMode)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
                     >
-                      <option value="BLACK_WHITE">B&W</option>
+                      <option value="BLACK_WHITE">B&amp;W</option>
                       <option value="COLOR">Color</option>
                     </select>
                   </div>
 
                   <div className="min-w-0">
-                    <label className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate" title="Paper Size">
+                    <label
+                      htmlFor="job-paper-select"
+                      className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1 truncate"
+                      title="Paper Size"
+                    >
                       Paper Size
                     </label>
                     <select
+                      id="job-paper-select"
                       value={paperSize}
                       onChange={(e) => setPaperSize(e.target.value as PaperSize)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-1.5 sm:px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
                     >
                       <option value="A4">A4</option>
                       <option value="A3">A3</option>
+                      <option value="A5">A5</option>
                       <option value="LETTER">Letter</option>
                       <option value="LEGAL">Legal</option>
                     </select>
                   </div>
                 </div>
 
-                <label className="flex cursor-pointer items-center gap-2.5 text-xs sm:text-sm font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={doubleSided}
-                    onChange={(e) => setDoubleSided(e.target.checked)}
-                    className="h-4 w-4 rounded accent-primary-600"
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    aria-pressed={doubleSided}
+                    onClick={() => setDoubleSided((v) => !v)}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-700"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
+                        doubleSided ? "border-primary-600" : "border-slate-400"
+                      }`}
+                    >
+                      {doubleSided && <span className="h-2 w-2 rounded-full bg-primary-600" />}
+                    </span>
+                    <span>Double-sided</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={isUrgent}
+                    onClick={() => setIsUrgent((v) => !v)}
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs sm:text-sm font-medium transition ${
+                      isUrgent
+                        ? "border-red-300 bg-red-50 text-red-700"
+                        : "border-slate-200 bg-slate-50 text-slate-700"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
+                        isUrgent ? "border-red-600" : "border-slate-400"
+                      }`}
+                    >
+                      {isUrgent && <span className="h-2 w-2 rounded-full bg-red-600" />}
+                    </span>
+                    <span>Urgent</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="job-note-message"
+                    className="block text-2xs font-bold uppercase tracking-wider text-slate-600 mb-1"
+                  >
+                    Message (Optional)
+                  </label>
+                  <textarea
+                    id="job-note-message"
+                    rows={3}
+                    value={noteMessage}
+                    onChange={(e) => setNoteMessage(e.target.value)}
+                    placeholder="Add any print instructions..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
                   />
-                  <span>Double-sided</span>
-                </label>
+                </div>
 
                 {/* Error message */}
                 {uploadError && (
@@ -724,7 +808,7 @@ export default function CustomerDashboard() {
           {/* Right Side: Saved Stations & My Jobs Quick Access */}
           <div className="lg:col-span-5 space-y-5 lg:space-y-6">
             {/* Saved Stations List Section - Hidden on mobile, shown on desktop (lg:block) */}
-            <section id="saved-stations-section" className="hidden lg:block rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
+            <section id="saved-stations-section" className="hidden lg:block rounded-2xl bg-white p-4 sm:p-6 shadow-sm">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
                 <div className="flex items-center gap-2">
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
@@ -814,7 +898,7 @@ export default function CustomerDashboard() {
             </section>
 
             {/* My Print Jobs Quick Card */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
+            <section className="rounded-2xl bg-white p-4 sm:p-6 shadow-sm">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-50 text-primary-600">

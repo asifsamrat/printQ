@@ -1,38 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Printer,
-  User,
-  ListOrdered,
-  Clock,
-  BarChart3,
-  Settings,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
-  Calendar,
-  Layers,
-  Power,
-  Save,
-  FileText,
-  X,
-  Mail,
-  Check,
-  Search,
-  Trash2,
-} from "lucide-react";
+import { ListOrdered, Clock, Tag, BarChart3, AlertTriangle } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
 import { printDocumentDirectly } from "../../utils/directPrinter";
 import { getJobFileUrl } from "../../utils/apiConfig";
 import {
-  formatColorMode,
-  formatTimeOnly,
-} from "../../utils/formatters";
-import {
   OperatorNavbar,
   type OperatorNavTab,
 } from "../../components/operator/OperatorNavbar";
+import { OperatorQueuePanel } from "../../components/operator/OperatorQueuePanel";
+import { OperatorWaitingPanel } from "../../components/operator/OperatorWaitingPanel";
+import { OperatorSummaryPanel } from "../../components/operator/OperatorSummaryPanel";
+import { OperatorPricePlanPanel } from "../../components/operator/OperatorPricePlanPanel";
+import { OperatorSettingsPanel } from "../../components/operator/OperatorSettingsPanel";
+import {
+  SidebarCustomerActivity,
+  computeJobBilling,
+  type RecentCustomerRecord,
+} from "../../components/operator/SidebarCustomerActivity";
+import type { ActivePrintConfig } from "../../components/operator/PrintConfigModal";
+import { ConfirmModal } from "../../components/common/ConfirmModal";
 import {
   getAssignedStations,
   getStationQueue,
@@ -42,184 +30,107 @@ import {
   completePrintingJob,
   markCustomerAbsent,
   removeWaitingEntry,
+  deletePrintJob,
   type StationSummaryResponse,
 } from "../../api/operatorApi";
-import { updateStation } from "../../api/stationApi";
 import type { OperatorStation, WaitingListEntry } from "../../types/operator";
 import type { PrintJob } from "../../types/printJob";
 import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWebSocket";
 
 export default function OperatorDashboardPage() {
-  const { user, logout, updateSettings, switchRole } = useAuth();
+  const { user, logout, switchRole } = useAuth();
   const navigate = useNavigate();
 
-  // Navigation tab state
   const [activeTab, setActiveTab] = useState<OperatorNavTab>("queue");
-
-  // Single station & queues (one account, one station)
   const [station, setStation] = useState<OperatorStation | null>(null);
   const [queue, setQueue] = useState<PrintJob[]>([]);
   const [waitingList, setWaitingList] = useState<WaitingListEntry[]>([]);
-  const [searchIdQuery, setSearchIdQuery] = useState("");
-  const [searchWaitingIdQuery, setSearchWaitingIdQuery] = useState("");
-
-  const filteredQueue = useMemo(() => {
-    const normalized = searchIdQuery.trim().replace(/^#/, "");
-    if (!normalized) return queue;
-    return queue.filter((job, idx) => {
-      const idStr = String(job.serial_number ?? idx + 1);
-      return idStr.includes(normalized);
-    });
-  }, [queue, searchIdQuery]);
-
-  const filteredWaitingList = useMemo(() => {
-    const normalized = searchWaitingIdQuery.trim().replace(/^#/, "");
-    if (!normalized) return waitingList;
-    return waitingList.filter((entry, idx) => {
-      const prevIdStr = String(entry.serial_number ?? "");
-      const slStr = String(idx + 1);
-      const waitingNumStr = String(entry.waiting_number ?? "");
-      return (
-        prevIdStr.includes(normalized) ||
-        slStr === normalized ||
-        waitingNumStr.includes(normalized)
-      );
-    });
-  }, [waitingList, searchWaitingIdQuery]);
-
-  // Real overall summary metrics fetched from database
   const [summaryData, setSummaryData] = useState<StationSummaryResponse | null>(null);
 
-  // Station state
-  const [stationIsOpen, setStationIsOpen] = useState(false);
-
-  // Account Settings state (Name)
-  const [accountName, setAccountName] = useState("");
-  const [accountLoading, setAccountLoading] = useState(false);
-  const [accountSuccess, setAccountSuccess] = useState("");
-  const [accountError, setAccountError] = useState("");
-
   const [loading, setLoading] = useState(true);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [clearTarget, setClearTarget] = useState<"queue" | "waiting" | null>(null);
+  const [recentCustomers, setRecentCustomers] = useState<RecentCustomerRecord[]>([]);
+  const [reportRecords, setReportRecords] = useState<RecentCustomerRecord[]>([]);
+  const [livePrintConfig, setLivePrintConfig] = useState<ActivePrintConfig | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [waitingSearchQuery, setWaitingSearchQuery] = useState("");
+  const [emergencyJobIds, setEmergencyJobIds] = useState<string[]>([]);
+  const [detectedJobPages, setDetectedJobPages] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (user?.name) {
-      setAccountName(user.name);
-    }
-  }, [user?.name]);
-
-  const handleSaveAccountSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accountName.trim()) {
-      setAccountError("Name cannot be empty");
-      return;
-    }
-
-    try {
-      setAccountLoading(true);
-      setAccountError("");
-      setAccountSuccess("");
-      await updateSettings({
-        name: accountName.trim(),
-      });
-      setAccountSuccess("Account updated successfully!");
-      setTimeout(() => setAccountSuccess(""), 4000);
-    } catch (err: any) {
-      console.error("Failed to update account settings:", err);
-      setAccountError(err?.response?.data?.error || "Failed to update account settings");
-    } finally {
-      setAccountLoading(false);
-    }
-  };
-
-  // Switch to customer mode
-  const handleSwitchToCustomer = async () => {
-    try {
-      await switchRole("CUSTOMER");
-    } catch (err) {
-      console.error("Failed to switch to customer mode:", err);
-    }
-    navigate("/customer");
-  };
-
-  // Load the station assigned to this account
   const loadStationData = useCallback(async (stationId: string) => {
     if (!stationId) return;
-
     try {
-      setError("");
       const [queueData, waitingData, summaryResp] = await Promise.all([
         getStationQueue(stationId),
         getStationWaitingList(stationId),
         getStationSummary(stationId).catch(() => null),
       ]);
-      setQueue(queueData);
-      setWaitingList(waitingData);
-      if (summaryResp) {
-        setSummaryData(summaryResp);
-      }
-    } catch (err) {
-      console.error("Failed to load queue data:", err);
-      setError("Unable to retrieve queue data for this station.");
+      setQueue(queueData || []);
+      setWaitingList(waitingData || []);
+      if (summaryResp) setSummaryData(summaryResp);
+    } catch (err: any) {
+      setError(err?.response?.data?.error || "Unable to retrieve queue data.");
     }
   }, []);
 
-  const loadStations = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await getAssignedStations();
-      if (data && data.length > 0) {
-        const primary = data[0];
-        setStation(primary);
-        setStationIsOpen(primary.is_open);
-        await loadStationData(primary.id);
+  useEffect(() => {
+    (async () => {
+      try {
+        setLoading(true);
+        const data = await getAssignedStations();
+        if (data && data.length > 0) {
+          const primary = data[0];
+          setStation(primary);
+          await loadStationData(primary.id);
+        }
+      } catch {
+        setError("Unable to retrieve station details.");
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to load operator station:", err);
-      setError("Unable to retrieve station details.");
-    } finally {
-      setLoading(false);
-    }
+    })();
   }, [loadStationData]);
 
   useEffect(() => {
-    loadStations();
-  }, [loadStations]);
+    if (!station?.id) return;
+    try {
+      const raw = localStorage.getItem(`printq_report_records_${station.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as RecentCustomerRecord[];
+        if (Array.isArray(parsed)) setReportRecords(parsed);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [station?.id]);
 
-  // WebSocket Live Updates with auto-sync fallback
   useEffect(() => {
     if (!station?.id) return;
-
-    // Auto poll sync every 4 seconds as a fallback to guarantee live updates
-    const interval = setInterval(() => {
-      loadStationData(station.id);
-    }, 4000);
-
+    const interval = setInterval(() => loadStationData(station.id), 15000);
     return () => clearInterval(interval);
   }, [station?.id, loadStationData]);
 
-  const stationId = station?.id;
   const handleWebSocketEvent = useCallback(
     (event: WebSocketEvent) => {
-      if (!stationId) return;
+      if (!station?.id) return;
       const targetStationId = event.data?.station_id as string | undefined;
-      if (targetStationId && targetStationId !== stationId) return;
+      if (targetStationId && targetStationId !== station.id) return;
 
       if (
         event.type === "QUEUE_UPDATED" ||
         event.type === "WAITING_LIST_UPDATED" ||
         event.type === "JOB_CALLED" ||
         event.type === "JOB_PRINTING" ||
-        event.type === "JOB_COMPLETED"
+        event.type === "JOB_COMPLETED" ||
+        event.type === "CUSTOMER_ABSENT"
       ) {
-        loadStationData(stationId);
+        loadStationData(station.id);
       } else if (event.type === "STATION_UPDATED" && typeof event.data?.is_open === "boolean") {
-        setStationIsOpen(event.data.is_open);
         setStation((prev) => (prev ? { ...prev, is_open: event.data.is_open } : prev));
       }
     },
-    [stationId, loadStationData]
+    [station?.id, loadStationData]
   );
 
   usePrintQWebSocket({
@@ -228,891 +139,627 @@ export default function OperatorDashboardPage() {
     enabled: !!station?.id,
   });
 
-  // Move job to Waiting list (customer absent / hold)
+  const resolveFileId = (files?: { id?: string }[], fallbackId?: string, fileId?: string) =>
+    fileId || (files && files.length > 0 && files[0].id ? files[0].id : fallbackId || "");
+
+  const handlePreviewFile = (job: PrintJob, fileId?: string) => {
+    window.open(getJobFileUrl(resolveFileId(job.files, job.id, fileId)), "_blank");
+  };
+
+  const handlePreviewWaitingFile = (entry: WaitingListEntry, fileId?: string) => {
+    window.open(getJobFileUrl(resolveFileId(entry.files, entry.print_job_id, fileId)), "_blank");
+  };
+
+  const detectPdfPageCount = async (fileUrl: string, fileName: string, fallback: number) => {
+    if (!fileName.toLowerCase().endsWith(".pdf")) return fallback;
+    try {
+      const res = await fetch(fileUrl);
+      const buf = await res.arrayBuffer();
+      const text = new TextDecoder("latin1").decode(buf);
+      const matches = text.match(/\/Type\s*\/Page\b/g);
+      return matches && matches.length > 0 ? matches.length : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const handlePrintJob = async (job: PrintJob, fileId?: string) => {
+    if (!station) return;
+    const matched = job.files?.find((f) => f.id === fileId) || job.files?.[0];
+    const fileName =
+      matched?.original_filename || job.file_names?.[0] || job.file_name || "Document";
+    const fileUrl = getJobFileUrl(resolveFileId(job.files, job.id, fileId));
+    const fallbackPages = job.total_pages && job.total_pages > 0 ? job.total_pages : 1;
+    const pages = await detectPdfPageCount(fileUrl, fileName, fallbackPages);
+    const copies = Math.max(1, job.copies || 1);
+    const isColor = job.color_mode === "COLOR";
+    const colorPages = isColor ? pages * copies : 0;
+    const bwPages = isColor ? 0 : pages * copies;
+    const estimatedPrice =
+      colorPages * (station.color_price_per_page ?? 0) +
+      bwPages * (station.bw_price_per_page ?? 0);
+
+    const cfg: ActivePrintConfig = {
+      jobId: job.id,
+      fileId: matched?.id || fileId,
+      fileName,
+      fileUrl,
+      customerName: job.user_name || "Guest Customer",
+      customerEmail: job.user_email || undefined,
+      serialNumber: job.serial_number ?? undefined,
+      copies,
+      colorPages: isColor ? pages : 0,
+      bwPages: isColor ? 0 : pages,
+    };
+    setLivePrintConfig(cfg);
+    setRecentCustomers((prev) => [
+      {
+        id: `${job.id}-${matched?.id || "file"}`,
+        serialNumber: job.serial_number ?? undefined,
+        customerName: job.user_name || "Guest Customer",
+        customerEmail: job.user_email || undefined,
+        fileName,
+        bwPages,
+        colorPages,
+        estimatedPrice,
+        completedAt: new Date().toISOString(),
+      },
+      ...prev.filter((r) => r.id !== `${job.id}-${matched?.id || "file"}`),
+    ].slice(0, 10));
+
+    try {
+      setError("");
+      await startPrintingJob(job.id);
+      await loadStationData(station.id);
+      await printDocumentDirectly(fileUrl);
+    } catch (err: any) {
+      setError(err?.message || "Failed to start printing.");
+    }
+  };
+
+  const handlePrintWaiting = async (entry: WaitingListEntry, fileId?: string) => {
+    if (!station) return;
+    const matched = entry.files?.find((f) => f.id === fileId) || entry.files?.[0];
+    const fileName =
+      matched?.original_filename || entry.file_names?.[0] || entry.file_name || "Document";
+    const fileUrl = getJobFileUrl(resolveFileId(entry.files, entry.print_job_id, fileId));
+    const pages = await detectPdfPageCount(fileUrl, fileName, 1);
+    const copies = Math.max(1, entry.copies || 1);
+    const isColor = entry.color_mode === "COLOR";
+    const colorPages = isColor ? pages * copies : 0;
+    const bwPages = isColor ? 0 : pages * copies;
+    const estimatedPrice =
+      colorPages * (station.color_price_per_page ?? 0) +
+      bwPages * (station.bw_price_per_page ?? 0);
+
+    const cfg: ActivePrintConfig = {
+      jobId: entry.print_job_id,
+      fileId: matched?.id || fileId,
+      fileName,
+      fileUrl,
+      customerName: entry.user_name || "Guest Customer",
+      customerEmail: entry.user_email || undefined,
+      serialNumber: entry.serial_number ?? entry.waiting_number,
+      copies,
+      colorPages: isColor ? pages : 0,
+      bwPages: isColor ? 0 : pages,
+      isWaiting: true,
+    };
+    setLivePrintConfig(cfg);
+    setRecentCustomers((prev) => [
+      {
+        id: `${entry.print_job_id}-${matched?.id || "file"}`,
+        serialNumber: entry.serial_number ?? entry.waiting_number,
+        customerName: entry.user_name || "Guest Customer",
+        customerEmail: entry.user_email || undefined,
+        fileName,
+        bwPages,
+        colorPages,
+        estimatedPrice,
+        completedAt: new Date().toISOString(),
+      },
+      ...prev.filter((r) => r.id !== `${entry.print_job_id}-${matched?.id || "file"}`),
+    ].slice(0, 10));
+
+    try {
+      setError("");
+      await startPrintingJob(entry.print_job_id);
+      await loadStationData(station.id);
+      await printDocumentDirectly(fileUrl);
+    } catch (err: any) {
+      setError(err?.message || "Failed to start printing waiting job.");
+    }
+  };
+
+  const handleCompleteJob = async (jobId: string) => {
+    if (!station) return;
+    try {
+      setError("");
+      const completedJob =
+        queue.find((j) => j.id === jobId) ||
+        (selectedCurrentJob?.id === jobId ? selectedCurrentJob : undefined);
+      await completePrintingJob(jobId);
+      if (completedJob) {
+        const useLive = livePrintConfig && livePrintConfig.jobId === jobId;
+        const billing = useLive
+          ? (() => {
+            const colorPages = livePrintConfig.colorPages * livePrintConfig.copies;
+            const bwPages = livePrintConfig.bwPages * livePrintConfig.copies;
+            return {
+              fileName: livePrintConfig.fileName,
+              bwPages,
+              colorPages,
+              estimatedPrice:
+                colorPages * (station.color_price_per_page ?? 0) +
+                bwPages * (station.bw_price_per_page ?? 0),
+            };
+          })()
+          : computeJobBilling(
+            detectedJobPages[completedJob.id] !== undefined
+              ? { ...completedJob, total_pages: detectedJobPages[completedJob.id] }
+              : completedJob,
+            station
+          );
+        const record: RecentCustomerRecord = {
+          id: completedJob.id,
+          serialNumber: completedJob.serial_number ?? undefined,
+          customerName: completedJob.user_name || "Guest Customer",
+          customerEmail: completedJob.user_email || undefined,
+          fileName: billing.fileName,
+          bwPages: billing.bwPages,
+          colorPages: billing.colorPages,
+          estimatedPrice: billing.estimatedPrice,
+          completedAt: new Date().toISOString(),
+        };
+        setRecentCustomers((prev) =>
+          [
+            record,
+            ...prev.filter((r) => r.id !== record.id && !r.id.startsWith(`${completedJob.id}-`)),
+          ].slice(0, 10)
+        );
+        setReportRecords((prev) => {
+          const next = [record, ...prev.filter((r) => r.id !== record.id)];
+          try {
+            localStorage.setItem(`printq_report_records_${station.id}`, JSON.stringify(next));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+        if (useLive) setLivePrintConfig(null);
+      }
+      if (searchQuery.trim() && selectedCurrentJob?.id === jobId) {
+        setSearchQuery("");
+      }
+      setEmergencyJobIds((prev) => prev.filter((id) => id !== jobId));
+      await loadStationData(station.id);
+    } catch (err: any) {
+      setError(err?.response?.data?.error || "Failed to complete job.");
+    }
+  };
+
   const handleWaitJob = async (jobId: string) => {
     if (!station) return;
     try {
-      setActionLoading(true);
       setError("");
       await markCustomerAbsent(jobId);
       await loadStationData(station.id);
     } catch (err: any) {
-      console.error("Failed to put job on wait:", err);
       setError(err?.response?.data?.error || "Failed to move job to waiting list.");
-    } finally {
-      setActionLoading(false);
     }
   };
 
-  // Helper to resolve primary or specific file ID and stream URL
-  const resolveTargetFileId = (files?: { id?: string }[], fallbackId?: string, fileId?: string) =>
-    fileId || (files && files.length > 0 && files[0].id ? files[0].id : fallbackId || "");
-
-  const getFileUrl = (job: PrintJob, fileId?: string) =>
-    getJobFileUrl(resolveTargetFileId(job.files, job.id, fileId));
-
-  const getWaitingFileUrl = (entry: WaitingListEntry, fileId?: string) =>
-    getJobFileUrl(resolveTargetFileId(entry.files, entry.print_job_id, fileId));
-
-  // Preview file in new tab
-  const handlePreviewFile = (job: PrintJob, fileId?: string) => {
-    const fileUrl = getFileUrl(job, fileId);
-    window.open(fileUrl, "_blank");
-  };
-
-  // Open file in local print mode (Ctrl + P print dialogue)
-  const handlePrintJob = async (job: PrintJob, fileId?: string) => {
+  const handleRemoveWaiting = async (waitingId: string) => {
     if (!station) return;
     try {
-      setActionLoading(true);
-      setError("");
-
-      // 1. Advance status to PRINTING in database
-      await startPrintingJob(job.id);
-      await loadStationData(station.id);
-
-      // 2. Resolve document URL
-      const fileUrl = getFileUrl(job, fileId);
-
-      // 3. Trigger native local printer dialogue (Ctrl + P) directly without opening a new tab
-      await printDocumentDirectly(fileUrl);
-    } catch (err: any) {
-      console.error("Failed to start printing:", err);
-      setError("Failed to open print dialogue: " + (err?.message || ""));
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Mark job as completed
-  const handleCompleteJob = async (jobId: string) => {
-    if (!station) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      await completePrintingJob(jobId);
-      await loadStationData(station.id);
-    } catch (err: any) {
-      console.error("Failed to complete job:", err);
-      setError(err?.response?.data?.error || "Failed to mark job as complete.");
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Preview waiting job file
-  const handlePreviewWaitingFile = (entry: WaitingListEntry, fileId?: string) => {
-    window.open(getWaitingFileUrl(entry, fileId), "_blank");
-  };
-
-  // Print waiting job file
-  const handlePrintWaitingJob = async (entry: WaitingListEntry, fileId?: string) => {
-    if (!station) return;
-    try {
-      setActionLoading(true);
-      setError("");
-      await startPrintingJob(entry.print_job_id);
-      await loadStationData(station.id);
-
-      const fileUrl = getWaitingFileUrl(entry, fileId);
-      await printDocumentDirectly(fileUrl);
-    } catch (err: any) {
-      console.error("Failed to start printing waiting job:", err);
-      setError("Failed to open print dialogue: " + (err?.message || ""));
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  // Remove waiting list entry
-  const handleRemoveWaitingEntry = async (waitingId: string) => {
-    if (!station) return;
-    try {
-      setActionLoading(true);
       setError("");
       await removeWaitingEntry(waitingId);
       await loadStationData(station.id);
     } catch (err: any) {
-      console.error("Failed to remove waiting entry:", err);
-      setError(err?.response?.data?.error || "Failed to remove entry from waiting list.");
-    } finally {
-      setActionLoading(false);
+      setError(err?.response?.data?.error || "Failed to remove waiting entry.");
     }
   };
 
-  // Toggle station Open / Closed status
-  const handleToggleOpenStatus = async () => {
-    if (!station) return;
+  const handleConfirmClearAll = async () => {
+    if (!station || !clearTarget) return;
+    const target = clearTarget;
+    setClearTarget(null);
+    setError("");
     try {
-      setActionLoading(true);
-      const updated = await updateStation(station.id, { is_open: !stationIsOpen });
-      setStationIsOpen(updated.is_open);
-      setStation((prev) => (prev ? { ...prev, is_open: updated.is_open } : null));
+      if (target === "queue") {
+        await Promise.all(queue.map((job) => deletePrintJob(job.id)));
+      } else {
+        await Promise.all(waitingList.map((entry) => removeWaitingEntry(entry.id)));
+      }
+      await loadStationData(station.id);
     } catch (err: any) {
-      console.error("Failed to toggle station status:", err);
-      setError("Unable to update station status.");
-    } finally {
-      setActionLoading(false);
+      setError(err?.response?.data?.error || "Failed to clear all documents.");
     }
   };
 
-  // Save or Create station settings removed as not needed per user request
+  const selectedCurrentJob = useMemo(() => {
+    if (activeTab === "waiting") {
+      const q = waitingSearchQuery.trim().toLowerCase().replace(/^#/, "");
+      if (q) {
+        const qNum = q.replace(/^w-/, "");
+        const matched =
+          waitingList.find(
+            (entry) =>
+              String(entry.waiting_number ?? "") === qNum ||
+              String(entry.serial_number ?? "") === qNum
+          ) ||
+          waitingList.find((entry) => {
+            const waitNum = String(entry.waiting_number ?? "");
+            const serial = String(entry.serial_number ?? "");
+            const name = (entry.user_name || "guest").toLowerCase();
+            return waitNum.includes(qNum) || serial.includes(qNum) || name.includes(q);
+          });
+        if (!matched) return null;
+        return {
+          id: matched.print_job_id,
+          station_id: station?.id || "",
+          user_id: "",
+          user_name: matched.user_name,
+          user_email: matched.user_email,
+          file_name: matched.file_name,
+          file_names: matched.file_names,
+          files: matched.files,
+          copies: matched.copies || 1,
+          color_mode: (matched.color_mode as PrintJob["color_mode"]) || "BLACK_WHITE",
+          paper_size: (matched.paper_size as PrintJob["paper_size"]) || "A4",
+          double_sided: false,
+          status: "QUEUED",
+          serial_number: matched.serial_number ?? matched.waiting_number,
+          total_pages: (matched as any).total_pages,
+          created_at: (matched as any).created_at || "",
+        } satisfies PrintJob;
+      }
+    }
 
-  // Metrics for Summary Tab (from real database query)
-  const totalCompleted = summaryData?.total_printed ?? 0;
-  const rejectedCount = summaryData?.total_rejected ?? 0;
-  const todayCount = summaryData?.today_printed ?? 0;
-  const weekCount = summaryData?.week_printed ?? 0;
-  const monthCount = summaryData?.month_printed ?? 0;
+    const activeList =
+      activeTab === "emergency"
+        ? queue.filter((j) => Boolean(j.is_urgent) || emergencyJobIds.includes(j.id))
+        : queue.filter((j) => !j.is_urgent && !emergencyJobIds.includes(j.id));
 
-  const userInitial = user?.name ? user.name.charAt(0).toUpperCase() : "S";
+    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
+    if (q) {
+      const exactSerial = activeList.find(
+        (job, idx) => String(job.serial_number ?? idx + 1) === q
+      );
+      if (exactSerial) return exactSerial;
+      return (
+        activeList.find((job, idx) => {
+          const serial = String(job.serial_number ?? idx + 1);
+          const userName = (job.user_name || "guest").toLowerCase();
+          const fileNames = [job.file_name, ...(job.file_names || [])]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return serial.includes(q) || userName.includes(q) || fileNames.includes(q);
+        }) || null
+      );
+    }
+    return (
+      activeList.find((j) => j.status === "PRINTING") ||
+      activeList.find((j) => j.status === "CALLED") ||
+      activeList[0] ||
+      null
+    );
+  }, [activeTab, queue, emergencyJobIds, waitingList, searchQuery, waitingSearchQuery, station?.id]);
+
+  const activeLiveConfig =
+    livePrintConfig && selectedCurrentJob && livePrintConfig.jobId === selectedCurrentJob.id
+      ? livePrintConfig
+      : null;
+
+  useEffect(() => {
+    if (!selectedCurrentJob) return;
+    const jobId = selectedCurrentJob.id;
+    if (detectedJobPages[jobId] !== undefined) return;
+
+    let cancelled = false;
+    const fileEntries = selectedCurrentJob.files?.length
+      ? selectedCurrentJob.files.map((f) => ({
+        url: getJobFileUrl(f.id),
+        name: f.original_filename || "Document",
+      }))
+      : [
+        {
+          url: getJobFileUrl(jobId),
+          name:
+            selectedCurrentJob.file_names?.[0] ||
+            selectedCurrentJob.file_name ||
+            "Document",
+        },
+      ];
+
+    Promise.all(fileEntries.map((f) => detectPdfPageCount(f.url, f.name, 1))).then((counts) => {
+      if (cancelled) return;
+      const total = counts.reduce((sum, n) => sum + n, 0);
+      setDetectedJobPages((prev) => (prev[jobId] === total ? prev : { ...prev, [jobId]: total }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCurrentJob, detectedJobPages]);
+
+  const resolvedCurrentJob = useMemo(() => {
+    if (!selectedCurrentJob) return null;
+    const detected = detectedJobPages[selectedCurrentJob.id];
+    return detected !== undefined
+      ? { ...selectedCurrentJob, total_pages: detected }
+      : selectedCurrentJob;
+  }, [selectedCurrentJob, detectedJobPages]);
+
+  const handleUpdateActiveCounts = (colorPages: number, bwPages: number) => {
+    const activeJob = selectedCurrentJob;
+
+    const base = activeLiveConfig || (activeJob
+      ? {
+        jobId: activeJob.id,
+        fileId: activeJob.files?.[0]?.id,
+        fileName:
+          activeJob.file_names?.[0] ||
+          activeJob.file_name ||
+          activeJob.files?.[0]?.original_filename ||
+          "Document",
+        fileUrl: "",
+        customerName: activeJob.user_name || "Guest Customer",
+        customerEmail: activeJob.user_email || undefined,
+        serialNumber: activeJob.serial_number ?? undefined,
+        copies: 1,
+        colorPages,
+        bwPages,
+      }
+      : null);
+
+    if (!base) return;
+    const nextCfg: ActivePrintConfig = {
+      ...base,
+      copies: 1,
+      colorPages,
+      bwPages,
+    };
+    setLivePrintConfig(nextCfg);
+
+    const estimatedPrice =
+      colorPages * (station?.color_price_per_page ?? 0) +
+      bwPages * (station?.bw_price_per_page ?? 0);
+    const recId = `${nextCfg.jobId}-${nextCfg.fileId || "file"}`;
+    setRecentCustomers((prev) =>
+      prev.map((r) =>
+        r.id === recId
+          ? { ...r, colorPages, bwPages, estimatedPrice }
+          : r
+      )
+    );
+  };
+
+  const handleSwitchToCustomer = async () => {
+    try {
+      await switchRole("CUSTOMER");
+      navigate("/");
+    } catch {
+      setError("Could not switch to customer mode.");
+    }
+  };
+
+  const emergencyJobs = useMemo(
+    () => queue.filter((job) => Boolean(job.is_urgent) || emergencyJobIds.includes(job.id)),
+    [queue, emergencyJobIds]
+  );
+
+  const regularQueue = useMemo(
+    () => queue.filter((job) => !job.is_urgent && !emergencyJobIds.includes(job.id)),
+    [queue, emergencyJobIds]
+  );
+
+  const showCustomerSidebar = activeTab !== "pricing" && activeTab !== "summary";
+
+  const navItems: { key: OperatorNavTab; label: string; icon: any; badge?: number }[] = [
+    { key: "queue", label: "Current Queue", icon: ListOrdered, badge: regularQueue.length },
+    { key: "waiting", label: "Waiting Queue", icon: Clock, badge: waitingList.length },
+    { key: "pricing", label: "Price Plan", icon: Tag },
+    { key: "summary", label: "Reports", icon: BarChart3 },
+  ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
+    <div className="min-h-screen lg:h-screen flex flex-col lg:overflow-hidden bg-slate-100">
       <OperatorNavbar
         user={user}
         station={station}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        queueCount={queue.length}
+        queueCount={regularQueue.length}
         waitingCount={waitingList.length}
+        emergencyCount={emergencyJobs.length}
+        searchQuery={activeTab === "waiting" ? waitingSearchQuery : searchQuery}
+        onSearchChange={(q) =>
+          activeTab === "waiting" ? setWaitingSearchQuery(q) : setSearchQuery(q)
+        }
         onSwitchToCustomer={handleSwitchToCustomer}
-        onLogout={logout}
+        onLogout={() => {
+          logout();
+          navigate("/login");
+        }}
       />
 
-      {/* Main Layout: Left Navigation + Main Content Area */}
-      <div className="mx-auto flex max-w-7xl w-full flex-1 flex-col md:flex-row px-3 py-4 sm:px-6 sm:py-6 lg:px-8 gap-5 lg:gap-6">
-        {/* Left Navbar */}
-        <aside className="w-60 shrink-0 hidden md:block">
-          <div className="sticky top-20 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm space-y-1">
-            <div className="px-3 py-2 text-2xs font-bold uppercase tracking-wider text-slate-400">
-              Station Menu
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("queue")}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "queue"
-                ? "bg-primary-50 text-primary-700 shadow-sm"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <ListOrdered size={16} />
-                <span>Current Queue</span>
-              </div>
-              <span className="rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-bold text-primary-800">
-                {queue.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("waiting")}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "waiting"
-                ? "bg-primary-50 text-primary-700 shadow-sm"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Clock size={16} />
-                <span>Waiting Queue</span>
-              </div>
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
-                {waitingList.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("summary")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "summary"
-                ? "bg-primary-50 text-primary-700 shadow-sm"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-            >
-              <BarChart3 size={16} />
-              <span>Overall Summary</span>
-            </button>
-
-            <div className="my-2 border-t border-slate-100" />
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("settings")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "settings"
-                ? "bg-primary-50 text-primary-700 shadow-sm"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-            >
-              <Settings size={16} />
-              <span>Settings</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("profile")}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold transition ${activeTab === "profile"
-                ? "bg-primary-50 text-primary-700 shadow-sm"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-            >
-              <User size={16} />
-              <span>Profile</span>
-            </button>
-          </div>
-        </aside>
-
-        {/* Content Panel Area */}
-        <main className="flex-1 min-w-0 space-y-5">
-          {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-red-700 flex items-center gap-2">
-              <AlertTriangle size={16} className="shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {!loading && station && !stationIsOpen && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Clock size={16} className="shrink-0 text-amber-600" />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-amber-900">
-                    Your station is currently Offline (Closed)
-                  </p>
-                  <p className="text-2xs text-amber-700 mt-0.5">
-                    Customers see "Not delivered yet" for queued jobs until your station is open.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleToggleOpenStatus}
-                disabled={actionLoading}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50 shrink-0"
-              >
-                <Power size={13} />
-                <span>Go Online</span>
-              </button>
-            </div>
-          )}
-
-          {loading && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
-              Loading station data...
-            </div>
-          )}
-
-          {/* TAB 1: CURRENT QUEUE DOCUMENTS */}
-          {!loading && activeTab === "queue" && (
-            <div className="space-y-5">
-              <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 sm:pb-4 gap-3">
-                  <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">Current Queue</h2>
-                  </div>
-
-                  {/* Search Bar using IDs */}
-                  <div className="relative w-full sm:w-64">
-                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={searchIdQuery}
-                      onChange={(e) => setSearchIdQuery(e.target.value)}
-                      placeholder="Search by ID..."
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder-slate-400 focus:border-primary-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-100 transition"
-                    />
-                    {searchIdQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchIdQuery("")}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                      >
-                        <X size={13} />
-                      </button>
+      <main className="flex-1 min-h-0 w-full px-3 pt-0.5 pb-3 sm:px-5 lg:pl-3 lg:pr-6 flex flex-col">
+        <div className="grid flex-1 min-h-0 grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left Sidebar Navigation */}
+          <aside className="hidden lg:block lg:col-span-2 lg:h-full lg:overflow-y-auto lg:pt-3">
+            <div className="w-full space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setActiveTab(item.key)}
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${active
+                      ? "bg-white text-primary-700 shadow-sm"
+                      : "text-slate-700 hover:bg-white/60"
+                      }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon size={16} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                        {item.badge}
+                      </span>
                     )}
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  {queue.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
-                      <FileText size={32} className="mx-auto text-slate-300 mb-2" />
-                      <p className="font-semibold text-slate-700">No documents in current queue</p>
-                      <p className="text-slate-400 mt-0.5">When customers submit print jobs, they will appear here</p>
-                    </div>
-                  ) : filteredQueue.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
-                      <Search size={28} className="mx-auto text-slate-300 mb-2" />
-                      <p className="font-semibold text-slate-700">No matching IDs found</p>
-                      <p className="text-slate-400 mt-0.5">No document matches ID #{searchIdQuery.trim().replace(/^#/, "")}</p>
-                    </div>
-                  ) : (
-                    filteredQueue.map((job, idx) => {
-                      const fileNamesList =
-                        job.file_names && job.file_names.length > 0
-                          ? job.file_names
-                          : job.file_name
-                            ? [job.file_name]
-                            : [`Job #${job.serial_number ?? idx + 1}`];
-
-                      const hasSearch = !!searchIdQuery.trim();
-                      const isFirst = idx === 0 && !hasSearch;
-                      const isSecond = idx === 1 && !hasSearch;
-
-                      // Only show action buttons (Wait, Print, Done) if this is the first job (Call Now) or if an active search query is entered
-                      const showActionButtons = isFirst || hasSearch;
-
-                      const receiveTimeFormatted = formatTimeOnly(job.created_at);
-
-                      return (
-                        <div key={job.id} className={`space-y-2.5 ${isSecond ? "pt-5 sm:pt-6" : ""}`}>
-                          {isFirst && (
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                                Call Now
-                              </h3>
-                            </div>
-                          )}
-
-                          {isSecond && (
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                                Call Next
-                              </h3>
-                            </div>
-                          )}
-
-                          <div
-                            className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-primary-300 hover:shadow-sm"
-                          >
-                            {/* Top Row: Sender Name & Status Badge (Left) & Receive Time (Right) */}
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                {(job.user_name || job.user_email) && (
-                                  <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
-                                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
-                                      {job.user_name ? job.user_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
-                                    </div>
-                                    <div className="flex flex-col text-base">
-                                      <span className="truncate">{job.user_name || job.user_email}</span>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              {receiveTimeFormatted && (
-                                <div
-                                  className="flex items-center gap-1 text-2xs font-semibold text-slate-400 shrink-0 tabular-nums"
-                                  title={`Received at ${new Date(job.created_at).toLocaleString()}`}
-                                >
-                                  <Clock size={12} className="text-slate-400" />
-                                  <span>{receiveTimeFormatted}</span>
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row items-start gap-4">
-                              {/* Left Side: SL and ID side by side */}
-                              <div className="flex items-center justify-center gap-3 shrink-0 self-start pt-1 tabular-nums">
-                                <div className="flex flex-col items-center justify-center">
-                                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                    SL
-                                  </span>
-                                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-100 text-xs font-bold text-primary-700">
-                                    {idx + 1}
-                                  </span>
-                                </div>
-
-                                <div className="flex flex-col items-center justify-center border-l border-slate-200 pl-3">
-                                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                    ID
-                                  </span>
-                                  <span className="text-sm font-black text-slate-800">
-                                    #{job.serial_number ?? idx + 1}
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* Right Side: Files with buttons, then Print Configuration below */}
-                              <div className="flex-1 min-w-0 sm:border-l sm:border-slate-200 sm:pl-4 space-y-3 w-full">
-                                <div className="divide-y divide-slate-100">
-                                  {fileNamesList.map((fName, fIdx) => {
-                                    const matchedFile = job.files?.find((f) => f.original_filename === fName) || job.files?.[fIdx];
-                                    const fileId = matchedFile?.id;
-
-                                    return (
-                                      <div
-                                        key={fIdx}
-                                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2 first:pt-0 last:pb-0"
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <button
-                                            type="button"
-                                            onClick={() => handlePreviewFile(job, fileId)}
-                                            className="truncate text-left text-sm font-bold text-slate-900 transition hover:text-primary-600 hover:underline"
-                                            title="Click to preview file"
-                                          >
-                                            {fName}
-                                          </button>
-                                        </div>
-
-                                        {showActionButtons && (
-                                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleWaitJob(job.id)}
-                                              disabled={actionLoading || job.status === "COMPLETED"}
-                                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-700 shadow-sm hover:bg-amber-100 disabled:opacity-50 transition"
-                                              title="Move job to waiting list"
-                                            >
-                                              <Clock size={13} />
-                                              <span>Wait</span>
-                                            </button>
-
-                                            <button
-                                              type="button"
-                                              onClick={() => handlePrintJob(job, fileId)}
-                                              disabled={actionLoading || job.status === "COMPLETED"}
-                                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition"
-                                              title="Open print dialogue for this file"
-                                            >
-                                              <Printer size={13} />
-                                              <span>Print</span>
-                                            </button>
-
-                                            <button
-                                              type="button"
-                                              onClick={() => handleCompleteJob(job.id)}
-                                              disabled={actionLoading || job.status === "COMPLETED"}
-                                              className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-primary-700 disabled:opacity-50 transition"
-                                              title="Mark as completed"
-                                            >
-                                              <Check size={13} />
-                                              <span>Done</span>
-                                            </button>
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-
-                                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium tabular-nums">
-                                  <span>{job.copies} {job.copies === 1 ? "copy" : "copies"}</span>
-                                  <span>•</span>
-                                  <span>{job.paper_size}</span>
-                                  <span>•</span>
-                                  <span>{formatColorMode(job.color_mode)}</span>
-                                  <span>•</span>
-                                  <span>{job.double_sided ? "Double-sided" : "Single-sided"}</span>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
+                  </button>
+                );
+              })}
             </div>
-          )}
+          </aside>
 
-          {/* TAB 2: WAITING QUEUE */}
-          {!loading && activeTab === "waiting" && (
-            <div className="space-y-5">
-              <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-3">
-                  <div>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                      Waiting Queue
+          {/* Main Workspace */}
+          <section
+            className={`${
+              showCustomerSidebar
+                ? "lg:col-span-7"
+                : "lg:col-span-10 lg:overflow-y-auto operator-scrollbar"
+            } flex flex-col min-h-0 space-y-4`}
+          >
+            {error && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+                <AlertTriangle size={15} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {loading ? (
+              <div className="rounded-2xl bg-white p-10 text-center text-sm text-slate-500">
+                Loading station data...
+              </div>
+            ) : !station ? (
+              <div className="rounded-2xl bg-white p-10 text-center text-sm text-slate-500">
+                No printing station assigned to this account.
+              </div>
+            ) : (
+              <>
+                {activeTab === "queue" && (
+                  <OperatorQueuePanel
+                    queue={regularQueue}
+                    searchQuery={searchQuery}
+                    onPreviewFile={handlePreviewFile}
+                    onPrintJob={handlePrintJob}
+                    onWaitJob={handleWaitJob}
+                    onClearAll={() => setClearTarget("queue")}
+                  />
+                )}
+
+                {activeTab === "emergency" && (
+                  <OperatorQueuePanel
+                    queue={emergencyJobs}
+                    title="Urgent List"
+                    emptyMessage="No urgent documents right now."
+                    searchQuery={searchQuery}
+                    onPreviewFile={handlePreviewFile}
+                    onPrintJob={handlePrintJob}
+                    onWaitJob={handleWaitJob}
+                  />
+                )}
+
+                {activeTab === "waiting" && (
+                  <OperatorWaitingPanel
+                    waitingList={waitingList}
+                    searchQuery={waitingSearchQuery}
+                    onPreviewFile={handlePreviewWaitingFile}
+                    onPrintWaiting={handlePrintWaiting}
+                    onRemoveEntry={handleRemoveWaiting}
+                    onClearAll={() => setClearTarget("waiting")}
+                  />
+                )}
+
+                {activeTab === "pricing" && (
+                  <OperatorPricePlanPanel
+                    station={station}
+                    onUpdated={(updated) =>
+                      setStation((prev) => (prev ? { ...prev, ...updated } : prev))
+                    }
+                  />
+                )}
+
+                {activeTab === "summary" && (
+                  <OperatorSummaryPanel
+                    station={station}
+                    operatorName={user?.name || "Operator"}
+                    records={reportRecords}
+                    summary={summaryData}
+                    queueCount={queue.length}
+                    waitingCount={waitingList.length}
+                  />
+                )}
+
+                {activeTab === "settings" && (
+                  <OperatorSettingsPanel
+                    station={station}
+                    onUpdated={(updated) =>
+                      setStation((prev) => (prev ? { ...prev, ...updated } : prev))
+                    }
+                  />
+                )}
+
+                {activeTab === "profile" && (
+                  <div className="rounded-2xl bg-white p-5 space-y-3">
+                    <h2 className="text-base font-bold text-slate-900">
+                      Printing Station Profile
                     </h2>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Search by ID input */}
-                    <div className="relative w-full sm:w-64">
-                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        value={searchWaitingIdQuery}
-                        onChange={(e) => setSearchWaitingIdQuery(e.target.value)}
-                        placeholder="Search by ID..."
-                        className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-100 shadow-sm"
-                      />
-                      {searchWaitingIdQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSearchWaitingIdQuery("")}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-600"
-                        >
-                          ×
-                        </button>
-                      )}
+                    <div className="text-sm text-slate-700 space-y-1">
+                      <p>
+                        <span className="font-semibold">Operator:</span> {user?.name || "—"}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Email:</span> {user?.email || "—"}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Station:</span> {station.name}
+                      </p>
+                      <p>
+                        <span className="font-semibold">Address:</span> {station.address}
+                      </p>
                     </div>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-4">
-                  {filteredWaitingList.length === 0 ? (
-                    <div className="py-12 text-center text-xs text-slate-400">
-                      {searchWaitingIdQuery
-                        ? `No waiting customers matching ID "${searchWaitingIdQuery}".`
-                        : "No customers currently in waiting list."}
-                    </div>
-                  ) : (
-                    filteredWaitingList.map((entry, idx) => {
-                      const fileNamesList =
-                        entry.file_names && entry.file_names.length > 0
-                          ? entry.file_names
-                          : entry.file_name
-                            ? [entry.file_name]
-                            : entry.files && entry.files.length > 0
-                              ? entry.files.map((f) => f.original_filename)
-                              : ["Document.pdf"];
-
-                      const receiveTimeFormatted = formatTimeOnly(entry.created_at);
-
-                      return (
-                        <div
-                          key={entry.id}
-                          className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-amber-300 hover:shadow-sm"
-                        >
-                          {/* Top Row: Sender Name (Left) & Receive Time (Right) */}
-                          <div className="flex items-center justify-between gap-3">
-                            {(entry.user_name || entry.user_email) ? (
-                              <div className="flex items-center gap-1.5 text-xs font-semibold text-primary-700 min-w-0">
-                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-emerald-600 to-teal-500 text-xs sm:text-sm font-bold text-white shadow-sm ring-2 ring-emerald-100 select-none">
-                                  {entry.user_name ? entry.user_name.trim().charAt(0).toUpperCase() : <Printer size={14} className="text-white" />}
-                                </div>
-                                <div className="flex flex-col text-base">
-                                  <span className="truncate">{entry.user_name || entry.user_email}</span>
-                                </div>
-                              </div>
-                            ) : (
-                              <div />
-                            )}
-
-                            {receiveTimeFormatted && (
-                              <div
-                                className="flex items-center gap-1 text-2xs font-semibold text-slate-400 shrink-0 tabular-nums"
-                                title={`Received at ${new Date(entry.created_at).toLocaleString()}`}
-                              >
-                                <Clock size={12} className="text-slate-400" />
-                                <span>{receiveTimeFormatted}</span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex flex-col sm:flex-row items-start gap-4">
-                            {/* Left Side: SL and ID (previous id) side by side */}
-                            <div className="flex items-center justify-center gap-3 shrink-0 self-start pt-1 tabular-nums">
-                              {/* Waiting SL */}
-                              <div className="flex flex-col items-center justify-center">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                  SL
-                                </span>
-                                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-100 text-xs font-bold text-emerald-700">
-                                  {idx + 1}
-                                </span>
-                              </div>
-
-                              {/* Overall ID (previous id) */}
-                              <div className="flex flex-col items-center justify-center border-l border-slate-200 pl-3">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400" title="Previous Queue ID">
-                                  ID
-                                </span>
-                                <span className="text-sm font-black text-slate-800">
-                                  #{entry.serial_number ?? entry.waiting_number}
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Right Side: Files with buttons (Print, Done, Remove), then Print Configuration below */}
-                            <div className="flex-1 min-w-0 sm:border-l sm:border-slate-200 sm:pl-4 space-y-3 w-full">
-                              <div className="divide-y divide-slate-100">
-                                {fileNamesList.map((fName, fIdx) => {
-                                  const matchedFile = entry.files?.find((f) => f.original_filename === fName) || entry.files?.[fIdx];
-                                  const fileId = matchedFile?.id;
-
-                                  return (
-                                    <div
-                                      key={fIdx}
-                                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2 first:pt-0 last:pb-0"
-                                    >
-                                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePreviewWaitingFile(entry, fileId)}
-                                          className="truncate text-left text-sm font-bold text-slate-900 transition hover:text-primary-600 hover:underline"
-                                          title="Click to preview file"
-                                        >
-                                          {fName}
-                                        </button>
-                                      </div>
-
-                                      <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0 self-end sm:self-auto">
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePrintWaitingJob(entry, fileId)}
-                                          disabled={actionLoading}
-                                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition"
-                                          title="Print document"
-                                        >
-                                          <Printer size={13} />
-                                          <span>Print</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => handleCompleteJob(entry.print_job_id)}
-                                          disabled={actionLoading}
-                                          className="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-primary-700 disabled:opacity-50 transition"
-                                          title="Mark as completed"
-                                        >
-                                          <Check size={13} />
-                                          <span>Done</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => handleRemoveWaitingEntry(entry.id)}
-                                          disabled={actionLoading}
-                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 shadow-sm hover:bg-rose-100 disabled:opacity-50 transition"
-                                          title="Remove from waiting list"
-                                        >
-                                          <Trash2 size={13} />
-                                          <span>Remove</span>
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium tabular-nums">
-                                <span>{entry.copies || 1} {(entry.copies || 1) === 1 ? "copy" : "copies"}</span>
-                                <span>•</span>
-                                <span>{entry.paper_size || "A4"}</span>
-                                <span>•</span>
-                                <span>{formatColorMode(entry.color_mode)}</span>
-                                <span>•</span>
-                                <span>{entry.double_sided ? "Double-sided" : "Single-sided"}</span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-            </div>
-          )}
-
-          {/* TAB 3: OVERALL SUMMARY */}
-          {!loading && activeTab === "summary" && (
-            <div className="space-y-5">
-              <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
-                <div className="border-b border-slate-100 pb-3">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">Overall Printing Summary</h2>
-                  <p className="text-xs text-slate-500">Comprehensive print volume and completion metrics</p>
-                </div>
-
-                <div className="mt-4 sm:mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-                  {/* Total Completed */}
-                  <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3.5 sm:p-4">
-                    <div className="flex items-center justify-between text-emerald-600">
-                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Total Printed</span>
-                      <CheckCircle2 size={16} className="shrink-0" />
-                    </div>
-                    <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{totalCompleted}</p>
-                    <p className="text-2xs text-slate-500">Completed jobs</p>
-                  </div>
-
-                  {/* Rejected / Missed */}
-                  <div className="rounded-xl border border-rose-100 bg-rose-50/40 p-3.5 sm:p-4">
-                    <div className="flex items-center justify-between text-rose-600">
-                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Rejected / Failed</span>
-                      <XCircle size={16} className="shrink-0" />
-                    </div>
-                    <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{rejectedCount}</p>
-                    <p className="text-2xs text-slate-500">Cancelled or failed</p>
-                  </div>
-
-                  {/* Today Printed */}
-                  <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-3.5 sm:p-4">
-                    <div className="flex items-center justify-between text-blue-600">
-                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Today</span>
-                      <Calendar size={16} className="shrink-0" />
-                    </div>
-                    <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">{todayCount}</p>
-                    <p className="text-2xs text-slate-500">Printed today</p>
-                  </div>
-
-                  {/* Weekly & Monthly */}
-                  <div className="rounded-xl border border-purple-100 bg-purple-50/40 p-3.5 sm:p-4">
-                    <div className="flex items-center justify-between text-purple-600">
-                      <span className="text-2xs sm:text-xs font-bold uppercase tracking-wider">Week / Month</span>
-                      <Layers size={16} className="shrink-0" />
-                    </div>
-                    <p className="mt-1 sm:mt-2 text-xl sm:text-2xl font-black text-slate-900">
-                      {weekCount} <span className="text-xs font-normal text-slate-400">/ {monthCount}</span>
-                    </p>
-                    <p className="text-2xs text-slate-500">Last 7d / Last 30d</p>
-                  </div>
-                </div>
-
-                {/* Additional Metrics Breakdown */}
-                <div className="mt-5 sm:mt-6 rounded-xl border border-slate-100 p-3.5 sm:p-4 bg-slate-50/50">
-                  <h4 className="text-2xs sm:text-xs font-bold uppercase tracking-wider text-slate-600 mb-2 sm:mb-3">
-                    Station Status Breakdown
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
-                    <div className="bg-white p-3 rounded-lg border border-slate-200">
-                      <span className="text-slate-500 block">Queue In Line</span>
-                      <span className="text-base sm:text-lg font-bold text-primary-700">{queue.length} documents</span>
-                    </div>
-                    <div className="bg-white p-3 rounded-lg border border-slate-200">
-                      <span className="text-slate-500 block">Waiting On Hold</span>
-                      <span className="text-base sm:text-lg font-bold text-amber-700">{waitingList.length} documents</span>
-                    </div>
-                    <div className="bg-white p-3 rounded-lg border border-slate-200">
-                      <span className="text-slate-500 block">Operational Mode</span>
-                      <span className={`text-base sm:text-lg font-bold ${stationIsOpen ? "text-emerald-700" : "text-rose-700"}`}>
-                        {stationIsOpen ? "Accepting Jobs" : "Offline"}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            </div>
-          )}
-
-          {/* TAB 4: SETTINGS */}
-          {!loading && activeTab === "settings" && (
-            <div className="space-y-6">
-              {/* Account Settings (Name & Password) */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
-                <div className="border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-50 text-primary-600">
-                      <Settings size={16} />
-                    </div>
-                    <h2 className="text-base font-bold text-slate-900">Settings</h2>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">Manage your account profile</p>
-                </div>
-
-                {accountSuccess && (
-                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                    <Check size={16} className="text-emerald-600 shrink-0" />
-                    <span>{accountSuccess}</span>
                   </div>
                 )}
+              </>
+            )}
+          </section>
 
-                {accountError && (
-                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
-                    {accountError}
-                  </div>
-                )}
-
-                <form onSubmit={handleSaveAccountSettings} className="mt-5 space-y-4">
-                  {/* Read-only email */}
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
-                      Email Address
-                    </label>
-                    <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-                      <Mail size={14} className="text-slate-400 shrink-0" />
-                      <span className="font-medium truncate">{user?.email || "—"}</span>
-                    </div>
-                  </div>
-
-                  {/* Name field */}
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                      Full Name
-                    </label>
-                    <div className="relative">
-                      <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        required
-                        value={accountName}
-                        onChange={(e) => setAccountName(e.target.value)}
-                        placeholder="Your name"
-                        className="w-full rounded-xl border border-slate-300 py-2.5 pl-10 pr-3.5 text-xs font-medium text-slate-800 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="pt-2">
-                    <button
-                      type="submit"
-                      disabled={accountLoading}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-primary-700 disabled:opacity-50"
-                    >
-                      <Save size={14} />
-                      <span>{accountLoading ? "Saving..." : "Save Settings"}</span>
-                    </button>
-                  </div>
-                </form>
-              </section>
-            </div>
+          {/* Top-Right Sidebar: Current & Recent Customer */}
+          {showCustomerSidebar && (
+            <aside className="lg:col-span-3 lg:h-full lg:overflow-y-auto lg:pt-3 operator-scrollbar">
+              <SidebarCustomerActivity
+                currentJob={resolvedCurrentJob}
+                activePrintConfig={activeLiveConfig}
+                station={station}
+                recentCustomers={recentCustomers}
+                onUpdateActiveCounts={handleUpdateActiveCounts}
+                onCompleteJob={handleCompleteJob}
+              />
+            </aside>
           )}
+        </div>
+      </main>
 
-          {/* TAB 5: PROFILE */}
-          {!loading && activeTab === "profile" && (
-            <div className="space-y-5">
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
-                <div className="border-b border-slate-100 pb-3">
-                  <h2 className="text-base font-bold text-slate-900">Printing Station Profile</h2>
-                  <p className="text-xs text-slate-500">Account and printing station overview</p>
-                </div>
-
-                <div className="mt-5 space-y-4 text-xs">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary-600 text-xl font-bold text-white shadow-md shadow-primary-200">
-                      {userInitial}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-base font-bold text-slate-900">{user?.name}</p>
-                      <p className="truncate text-slate-500">{user?.email}</p>
-                      <span className="mt-1 inline-block rounded-md bg-primary-50 px-2 py-0.5 text-2xs font-bold text-primary-700">
-                        Printing Station Account
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 pt-2">
-                    <div>
-                      <label className="block text-2xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                        Full Name
-                      </label>
-                      <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
-                        <User size={14} className="text-slate-400 shrink-0" />
-                        <span className="font-semibold truncate">{user?.name}</span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-2xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                        Email Address
-                      </label>
-                      <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-800">
-                        <Mail size={14} className="text-slate-400 shrink-0" />
-                        <span className="font-semibold truncate">{user?.email || "No email linked"}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            </div>
-          )}
-        </main>
-      </div>
+      {clearTarget && (
+        <ConfirmModal
+          title={clearTarget === "queue" ? "Clear Current Queue?" : "Clear Waiting Queue?"}
+          message={
+            clearTarget === "queue"
+              ? `This will remove all ${queue.length} document(s) from the current queue.`
+              : `This will remove all ${waitingList.length} document(s) from the waiting queue.`
+          }
+          confirmLabel="Clear All"
+          onConfirm={handleConfirmClearAll}
+          onCancel={() => setClearTarget(null)}
+        />
+      )}
     </div>
   );
 }

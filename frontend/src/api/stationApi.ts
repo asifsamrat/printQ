@@ -11,7 +11,12 @@ export async function getStations(): Promise<PrintStation[]> {
 
 export async function updateStation(
   stationId: string,
-  data: Partial<Pick<PrintStation, "name" | "description" | "address" | "phone" | "is_open">>
+  data: Partial<
+    Pick<PrintStation, "name" | "description" | "address" | "phone" | "is_open"> & {
+      bw_price_per_page: number;
+      color_price_per_page: number;
+    }
+  >
 ): Promise<PrintStation> {
   const response = await api.patch<{ station: PrintStation } | PrintStation>(`/stations/${stationId}`, data);
   if ("station" in response.data) {

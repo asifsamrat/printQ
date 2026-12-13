@@ -17,6 +17,7 @@ export interface CreatePrintJobRequest {
   color_mode: ColorMode;
   paper_size: PaperSize;
   double_sided: boolean;
+  is_urgent?: boolean;
   total_pages?: number;
   files: File[];
 }
@@ -43,6 +44,7 @@ export interface PrintJob {
   color_mode: ColorMode;
   paper_size: PaperSize;
   double_sided: boolean;
+  is_urgent?: boolean;
   total_pages?: number | null;
   created_at: string;
   called_at?: string;

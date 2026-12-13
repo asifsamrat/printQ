@@ -98,7 +98,10 @@ func (h *PrintJobHandler) Create(c *gin.Context) {
 		ColorMode:   model.ColorMode(c.PostForm("color_mode")),
 		PaperSize:   model.PaperSize(c.PostForm("paper_size")),
 		DoubleSided: c.PostForm("double_sided") == "true",
+		IsUrgent:    c.PostForm("is_urgent") == "true",
+		GuestName:   strings.TrimSpace(c.PostForm("guest_name")),
 		TotalPages:  totalPages,
+		Message:     strings.TrimSpace(c.PostForm("message")),
 	}
 
 	if req.StationID == "" {

@@ -172,6 +172,14 @@ func (s *StationService) Update(
 		station.IsOpen = *req.IsOpen
 	}
 
+	if req.BwPricePerPage != nil && *req.BwPricePerPage >= 0 {
+		station.BwPricePerPage = *req.BwPricePerPage
+	}
+
+	if req.ColorPricePerPage != nil && *req.ColorPricePerPage >= 0 {
+		station.ColorPricePerPage = *req.ColorPricePerPage
+	}
+
 	if err := s.repo.Update(ctx, station); err != nil {
 		return nil, err
 	}

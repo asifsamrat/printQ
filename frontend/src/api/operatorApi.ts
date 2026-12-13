@@ -48,6 +48,10 @@ export async function removeWaitingEntry(waitingId: string): Promise<void> {
   await api.delete(`/waiting/${encodeURIComponent(waitingId)}`);
 }
 
+export async function deletePrintJob(jobId: string): Promise<void> {
+  await api.delete(`/print-jobs/${encodeURIComponent(jobId)}`);
+}
+
 export async function getStationSummary(stationId: string): Promise<StationSummaryResponse> {
   const response = await api.get<StationSummaryResponse>(`/stations/${stationId}/summary`);
   return response.data;

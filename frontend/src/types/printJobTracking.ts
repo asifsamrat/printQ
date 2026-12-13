@@ -16,6 +16,7 @@ export interface PrintJobTracking {
   user_id?: string;
   station_id: string;
   station_name: string;
+  station_email?: string;
   station_is_open?: boolean;
   file_name?: string;
   file_names?: string[];

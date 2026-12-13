@@ -4,11 +4,41 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
   -webkit-overflow-scrolling: touch;
+}
+
+*:focus-visible {
+  outline: 2px solid #059669;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 * {
   box-sizing: border-box;
+}
+
+:root {
+  --color-primary: #059669;
+  --color-primary-light: #ecfdf5;
+  --color-primary-dark: #047857;
+  --color-background: #ffffff;
+  --color-surface: #f8fafc;
+  --color-border: #e2e8f0;
+  --color-text: #1f2937;
+  --color-text-secondary: #52525b;
 }
 
 body {
@@ -19,8 +49,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #ffffff;
+  color: #1f2937;
   font-size: 1rem;
   font-weight: 400;
   line-height: 1.5;
@@ -32,4 +62,81 @@ body {
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.bg-slate-50,
+.bg-gray-50 {
+  background-color: #ffffff !important;
+}
+
+.bg-slate-100,
+.bg-gray-100 {
+  background-color: #f8fafc !important;
+}
+
+.border-slate-200,
+.border-gray-200 {
+  border-color: #e2e8f0 !important;
+}
+
+.text-slate-900,
+.text-gray-900 {
+  color: #1f2937 !important;
+}
+
+.text-slate-600,
+.text-gray-600 {
+  color: #52525b !important;
+}
+
+.text-slate-400,
+.text-gray-400 {
+  color: #71717a !important;
+}
+
+.shadow-sm,
+.shadow,
+.shadow-md,
+.shadow-lg,
+.shadow-xl {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+
+.backdrop-blur,
+.backdrop-blur-sm,
+.backdrop-blur-md,
+.backdrop-blur-lg {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .operator-scrollbar {
+    scrollbar-width: auto;
+    scrollbar-color: #bdbdbd #f3f3f3;
+  }
+}
+
+.operator-scrollbar::-webkit-scrollbar {
+  width: 12px;
+}
+
+.operator-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.operator-scrollbar::-webkit-scrollbar-track {
+  background: #f3f3f3;
+  border-left: 1px solid #e2e8f0;
+}
+
+.operator-scrollbar::-webkit-scrollbar-thumb {
+  background: #bdbdbd;
+  border-radius: 0px;
+}
+
+.operator-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #9e9e9e;
 }

@@ -223,6 +223,13 @@ export default function PrintJobHistoryPage() {
 
     const isStationOffline = job.station_is_open === false;
     const isNotDeliveredOffline = isStationOffline && job.status === "QUEUED";
+    const isClosedOut = job.status === "CANCELLED" || job.status === "FAILED";
+    const statusLabel: Record<string, { text: string; className: string }> = {
+      CALLED: { text: "Your turn", className: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+      PRINTING: { text: "Printing", className: "border-primary-200 bg-primary-50 text-primary-700" },
+      OWNER_ABSENT: { text: "Waiting list", className: "border-amber-200 bg-amber-50 text-amber-700" },
+    };
+    const statusPill = statusLabel[job.status];
 
     const liveSerial =
       job.waiting_number !== null && job.waiting_number !== undefined
@@ -348,6 +355,11 @@ export default function PrintJobHistoryPage() {
                       id:{jobId}
                     </span>
                   )}
+                  {!isCompletedList && statusPill && (
+                    <span className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-2xs font-bold select-none ${statusPill.className}`}>
+                      {statusPill.text}
+                    </span>
+                  )}
                 </div>
                 {job.station_email && (
                   <p className="mt-0.5 flex items-center gap-1 truncate text-2xs font-medium text-black">
@@ -431,7 +443,16 @@ export default function PrintJobHistoryPage() {
             )}
           </div>
 
-          {isCompletedList ? null : isNotDeliveredOffline ? (
+          {isCompletedList ? null : isClosedOut ? (
+            <div className="flex w-full sm:w-auto sm:min-w-[170px] sm:mt-5 flex-col items-center justify-center text-center px-4 py-3 rounded-xl bg-red-50 border border-red-200 self-center">
+              <span className="text-xs font-bold text-red-700">
+                {job.status === "FAILED" ? "Print failed" : "Removed by station"}
+              </span>
+              <span className="text-2xs text-red-600 font-medium mt-1">
+                Use Resend to queue it again
+              </span>
+            </div>
+          ) : isNotDeliveredOffline ? (
             <div className="flex w-full sm:w-auto sm:min-w-[170px] sm:mt-5 flex-col items-center justify-center text-center px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 self-center">
               <div className="flex items-center gap-1.5 text-xs font-bold text-amber-700">
                 <Clock size={14} className="shrink-0 text-amber-600 animate-pulse" />
@@ -460,7 +481,7 @@ export default function PrintJobHistoryPage() {
                     <span
                       className={`text-xl sm:text-2xl font-black tracking-tight leading-none tabular-nums ${job.waiting_number ? "text-amber-700" : "text-primary-700"
                         }`}
-                      title="Live Serial Position"
+                      title="Live Queue Position"
                     >
                       {liveSerial}
                     </span>
@@ -471,7 +492,7 @@ export default function PrintJobHistoryPage() {
                   className={`mt-1 text-2xs font-bold uppercase tracking-wider text-center ${job.waiting_number ? "text-amber-600" : "text-primary-600"
                     }`}
                 >
-                  Serial
+                  Queue
                 </div>
               </div>
             </div>

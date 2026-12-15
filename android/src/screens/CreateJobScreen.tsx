@@ -37,7 +37,7 @@ export function CreateJobScreen({ route, navigation }: Props) {
   const { station } = route.params;
   const { user, guestName, hasBackendSession, addGuestJobId } = useAuth();
 
-  const [files, setFiles] = useState<PickedFile[]>([]);
+  const [files, setFiles] = useState<PickedFile[]>(route.params.files || []);
   const [copiesText, setCopiesText] = useState('1');
   const [colorMode, setColorMode] = useState<ColorMode>('BLACK_WHITE');
   const [paperSize, setPaperSize] = useState<PaperSize>('A4');
@@ -144,7 +144,7 @@ export function CreateJobScreen({ route, navigation }: Props) {
           id: job.id,
           station_id: station.id,
           station_name: station.name,
-          station_email: (station as any).owner_email || station.address,
+          station_email: station.owner_email || station.address,
           station_is_open: station.is_open,
           file_name: fileNames[0],
           file_names: fileNames,

@@ -86,12 +86,8 @@ export async function addFilesToPrintJob(
 
   const response = await api.post<{ message: string; files: any[] }>(
     `/print-jobs/${jobId}/files`,
-    formData,
-    {
-      headers: {
-        "Content-Type": "multipart/form-data",
-      },
-    }
+    // Let the browser set the multipart boundary itself.
+    formData
   );
   return response.data;
 }

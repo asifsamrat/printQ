@@ -36,6 +36,16 @@ var (
 	googleHTTP      = &http.Client{Timeout: 8 * time.Second}
 )
 
+func splitClientIDs(value string) []string {
+	ids := make([]string, 0, 2)
+	for _, part := range strings.Split(value, ",") {
+		if id := strings.TrimSpace(part); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func verifyGoogleOrFirebaseToken(ctx context.Context, credential string, googleClientID string) (*GoogleClaims, error) {
 	// Read issuer cleanly first just to select the matching trusted Google cert endpoint;
 	// full cryptographic RS256 verification and claim checks happen below via jwt.ParseWithClaims.
@@ -53,21 +63,21 @@ func verifyGoogleOrFirebaseToken(ctx context.Context, credential string, googleC
 	var allowedIssuers []string
 	var allowedAudiences []string
 
+	// GOOGLE_CLIENT_ID may list several comma-separated client IDs (e.g. web + Android).
+	clientIDs := splitClientIDs(googleClientID)
+
 	switch preClaims.Issuer {
 	case firebaseIssuer:
 		certURL = firebaseCertsURL
 		allowedIssuers = []string{firebaseIssuer}
-		allowedAudiences = []string{firebaseProjectID}
-		if googleClientID != "" {
-			allowedAudiences = append(allowedAudiences, googleClientID)
-		}
+		allowedAudiences = append([]string{firebaseProjectID}, clientIDs...)
 	case "https://accounts.google.com", "accounts.google.com":
-		if googleClientID == "" {
+		if len(clientIDs) == 0 {
 			return nil, errors.New("google OAuth client ID is not configured")
 		}
 		certURL = googleOAuthCertsURL
 		allowedIssuers = []string{"https://accounts.google.com", "accounts.google.com"}
-		allowedAudiences = []string{googleClientID}
+		allowedAudiences = clientIDs
 	default:
 		return nil, errors.New("untrusted google token issuer")
 	}

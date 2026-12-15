@@ -131,6 +131,15 @@ func (s *StationService) GetAll(
 	return s.repo.FindAll(ctx)
 }
 
+// optionalTrimmed returns nil for blank input so the column is cleared.
+func optionalTrimmed(value string) *string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 func (s *StationService) Update(
 	ctx context.Context,
 	id string,
@@ -154,18 +163,16 @@ func (s *StationService) Update(
 		station.Name = strings.TrimSpace(req.Name)
 	}
 
-	if req.Description != "" {
-		value := strings.TrimSpace(req.Description)
-		station.Description = &value
+	if req.Description != nil {
+		station.Description = optionalTrimmed(*req.Description)
 	}
 
 	if strings.TrimSpace(req.Address) != "" {
 		station.Address = strings.TrimSpace(req.Address)
 	}
 
-	if req.Phone != "" {
-		value := strings.TrimSpace(req.Phone)
-		station.Phone = &value
+	if req.Phone != nil {
+		station.Phone = optionalTrimmed(*req.Phone)
 	}
 
 	if req.IsOpen != nil {

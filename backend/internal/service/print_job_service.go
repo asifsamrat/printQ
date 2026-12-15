@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"mime/multipart"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -117,6 +119,36 @@ func (s *PrintJobService) broadcastWaitingChange(
 			"status":         status,
 		},
 	})
+}
+
+// RunDailyRollover restarts serial numbers from 1 when a new day begins: every station whose
+// day is over has its queue and waiting list renumbered, and the change is broadcast so the
+// operator dashboard and customers' pages pick up the new numbers. It checks at startup and
+// then every minute until ctx is done. (Allocating a number also rolls over on its own, so
+// numbers are right even between two checks.)
+func (s *PrintJobService) RunDailyRollover(ctx context.Context) {
+	check := func() {
+		stationIDs, err := s.queueRepo.RolloverStaleStations(ctx)
+		if err != nil {
+			log.Printf("daily serial rollover: %v", err)
+		}
+		for _, stationID := range stationIDs {
+			s.broadcastQueueChange(stationID, "", nil, "RENUMBERED")
+			s.broadcastWaitingChange(stationID, "", nil, "RENUMBERED")
+		}
+	}
+
+	check()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			check()
+		}
+	}
 }
 
 func (s *PrintJobService) sendUserEvent(
@@ -277,6 +309,26 @@ func (s *PrintJobService) StartPrinting(
 		"station_id":    job.StationID,
 	})
 	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+	s.broadcastWaitingChange(job.StationID, job.ID, nil, job.Status)
+	return job, nil
+}
+
+func (s *PrintJobService) CancelJob(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJob, error) {
+	job, err := s.queueRepo.CancelJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.sendUserEvent(job.UserID, model.EventQueueUpdated, map[string]any{
+		"station_id": job.StationID,
+		"job_id":     job.ID,
+		"status":     model.StatusCancelled,
+	})
+	s.broadcastQueueChange(job.StationID, job.ID, job.SerialNumber, job.Status)
+	s.broadcastWaitingChange(job.StationID, job.ID, nil, job.Status)
 	return job, nil
 }
 

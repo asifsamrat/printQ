@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -6,25 +6,53 @@ import {
   Image,
   LayoutChangeEvent,
   Modal,
-  NativeModules,
-  PanResponder,
   SafeAreaView,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { CameraView, FlashMode, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system/legacy';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radii, spacing } from '../theme/theme';
 import { buildPdfFromJpegUris } from '../utils/pdfBuilder';
 import { PAGE_DETECTOR_HTML } from '../utils/pageDetectorHtml';
 import { SavedLocalFile, saveLocalFile } from '../utils/savedFiles';
+import {
+  DEFAULT_ADJUSTMENTS,
+  DEFAULT_SCAN_SETTINGS,
+  QUALITY_PRESETS,
+  ScanAdjustments,
+  ScanFilter,
+  ScanMode,
+  ScanSettings,
+  hasAdjustments,
+  loadScanSettings,
+  saveScanSettings,
+} from '../utils/scanSettings';
+import {
+  FULL_CORNERS,
+  Point,
+  blendQuads,
+  isValidQuad,
+  maxCornerDelta,
+  photoToPreview,
+} from './scanner/geometry';
+import { CropEditor, QuadLines } from './scanner/CropEditor';
+import { AdjustSlider } from './scanner/AdjustSlider';
+import { FILTER_OPTIONS } from './scanner/filters';
+import {
+  canResizeNatively,
+  captureFrame,
+  prepareFromUri,
+  readBase64,
+  writeBase64Jpeg,
+} from './scanner/imageSource';
 
 interface DocumentScannerModalProps {
   visible: boolean;
@@ -32,229 +60,157 @@ interface DocumentScannerModalProps {
   onScanned: (savedFile: SavedLocalFile) => void;
 }
 
-type ScanMode = 'single' | 'batch';
 type ScreenView = 'camera' | 'crop_edit' | 'filter_edit' | 'batch_review';
-type ScanFilter = 'original' | 'magic' | 'lighten' | 'bw' | 'gray';
-
-interface Point {
-  x: number; // normalized 0..1
-  y: number; // normalized 0..1
-}
 
 interface ScannedPage {
   id: string;
-  uri: string; // final cropped+filtered file URI
+  uri: string; // final straightened + filtered page
+  rawUri: string; // upright photo the page was cut from
+  rawAspect: number;
+  corners: Point[];
+  autoCorners: Point[];
+  filter: ScanFilter;
+  rotation: number;
+  adjust: ScanAdjustments;
+  outAspect: number;
+}
+
+interface Draft {
   rawUri: string;
-  rawBase64: string;
   aspect: number;
   corners: Point[];
   autoCorners: Point[];
   filter: ScanFilter;
   rotation: number;
+  adjust: ScanAdjustments;
+  warpedOriginalBase64?: string;
+  filteredUri?: string;
+  outAspect?: number;
 }
 
-const FULL_CORNERS: Point[] = [
-  { x: 0.02, y: 0.02 },
-  { x: 0.98, y: 0.02 },
-  { x: 0.98, y: 0.98 },
-  { x: 0.02, y: 0.98 },
-];
-
-const DEFAULT_CORNERS: Point[] = [
-  { x: 0.08, y: 0.1 },
-  { x: 0.92, y: 0.1 },
-  { x: 0.92, y: 0.9 },
-  { x: 0.08, y: 0.9 },
-];
-
-const FILTERS: { key: ScanFilter; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { key: 'original', label: 'Original', icon: 'image-outline' },
-  { key: 'magic', label: 'Magic Color', icon: 'sparkles' },
-  { key: 'lighten', label: 'Lighten', icon: 'sunny-outline' },
-  { key: 'bw', label: 'B&W', icon: 'contrast-outline' },
-  { key: 'gray', label: 'Gray', icon: 'color-filter-outline' },
-];
-
-/** Renders a 4-sided polygon overlay (detected page edges) in pixel space. */
-function QuadOverlay({
-  corners,
-  width,
-  height,
-  color = colors.primary,
-  strokeWidth = 3,
-}: {
+interface LiveQuad {
   corners: Point[];
-  width: number;
-  height: number;
-  color?: string;
-  strokeWidth?: number;
-}) {
-  if (width <= 0 || height <= 0 || corners.length !== 4) return null;
-
-  const pts = corners.map((c) => ({ x: c.x * width, y: c.y * height }));
-  const edges: [typeof pts[0], typeof pts[0]][] = [
-    [pts[0], pts[1]],
-    [pts[1], pts[2]],
-    [pts[2], pts[3]],
-    [pts[3], pts[0]],
-  ];
-
-  return (
-    <View style={styles.absFill} pointerEvents="none">
-      {edges.map(([a, b], idx) => {
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const length = Math.hypot(dx, dy);
-        const angle = Math.atan2(dy, dx);
-        const midX = (a.x + b.x) / 2;
-        const midY = (a.y + b.y) / 2;
-        return (
-          <View
-            key={idx}
-            style={{
-              position: 'absolute',
-              left: midX - length / 2,
-              top: midY - strokeWidth / 2,
-              width: length,
-              height: strokeWidth,
-              backgroundColor: color,
-              borderRadius: strokeWidth / 2,
-              transform: [{ rotate: `${angle}rad` }],
-            }}
-          />
-        );
-      })}
-      {pts.map((p, idx) => (
-        <View
-          key={`pt-${idx}`}
-          style={{
-            position: 'absolute',
-            left: p.x - 6,
-            top: p.y - 6,
-            width: 12,
-            height: 12,
-            borderRadius: 6,
-            backgroundColor: color,
-            borderWidth: 2,
-            borderColor: '#FFFFFF',
-          }}
-        />
-      ))}
-    </View>
-  );
+  aspect: number;
+  stable: number;
+  /** Auto-capture already fired for this page; waiting for the next one. */
+  awaiting: boolean;
 }
 
-/** Draggable corner handle for fine-tuning detected page edges. */
-function CornerHandle({
-  point,
-  boxWidth,
-  boxHeight,
-  onMove,
-}: {
-  point: Point;
-  boxWidth: number;
-  boxHeight: number;
-  onMove: (next: Point) => void;
-}) {
-  const startRef = useRef<Point>(point);
-  const latestPointRef = useRef<Point>(point);
-  latestPointRef.current = point;
+/** Live preview frames: longest side in px. Small keeps detection at several frames per second. */
+const LIVE_FRAME_DIM = 480;
+/** Consecutive steady detections before auto-capture fires. */
+const STABLE_FRAMES = 4;
+/** Max corner movement (fraction of the frame) between frames that still counts as "steady". */
+const STABLE_DELTA = 0.018;
+/** Minimum detection confidence for auto-capture. */
+const AUTO_CAPTURE_CONFIDENCE = 0.8;
 
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          startRef.current = latestPointRef.current;
-        },
-        onPanResponderMove: (_, gesture) => {
-          if (boxWidth <= 0 || boxHeight <= 0) return;
-          const nx = Math.max(
-            0.01,
-            Math.min(0.99, startRef.current.x + gesture.dx / boxWidth)
-          );
-          const ny = Math.max(
-            0.01,
-            Math.min(0.99, startRef.current.y + gesture.dy / boxHeight)
-          );
-          onMove({ x: nx, y: ny });
-        },
-      }),
-    [boxWidth, boxHeight, onMove]
-  );
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-  return (
-    <View
-      {...panResponder.panHandlers}
-      style={[
-        styles.dragHandleTouch,
-        {
-          left: point.x * boxWidth - 22,
-          top: point.y * boxHeight - 22,
-        },
-      ]}
-    >
-      <View style={styles.dragHandleDot} />
-    </View>
-  );
+function makeStamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-export function DocumentScannerModal({
-  visible,
-  onClose,
-  onScanned,
-}: DocumentScannerModalProps) {
+function defaultDocName(): string {
+  return `Scan_${makeStamp()}`;
+}
+
+function toPdfFileName(input: string): string {
+  const clean = input
+    .replace(/\.pdf$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .trim();
+  return `${clean || defaultDocName()}.pdf`;
+}
+
+export function DocumentScannerModal({ visible, onClose, onScanned }: DocumentScannerModalProps) {
   const cameraRef = useRef<CameraView | null>(null);
   const webViewRef = useRef<any>(null);
+  const onCloseRef = useRef(onClose);
+  const onScannedRef = useRef(onScanned);
   const [permission, requestPermission] = useCameraPermissions();
 
+  const [settings, setSettings] = useState<ScanSettings>(DEFAULT_SCAN_SETTINGS);
   const [mode, setMode] = useState<ScanMode>('single');
   const [view, setView] = useState<ScreenView>('camera');
-  const [flash, setFlash] = useState<FlashMode>('off');
+  const [cameraReady, setCameraReady] = useState(false);
+  /** Bumped on every close so the next session mounts a fresh native camera view. */
+  const [cameraSession, setCameraSession] = useState(0);
+  const [cameraLayout, setCameraLayout] = useState({ w: 0, h: 0 });
+  const [live, setLive] = useState<LiveQuad | null>(null);
 
   const [pages, setPages] = useState<ScannedPage[]>([]);
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
-
-  // Active draft being cropped / filtered (Single mode or editing a Batch page)
-  const [draft, setDraft] = useState<{
-    rawUri: string;
-    rawBase64: string;
-    aspect: number;
-    corners: Point[];
-    autoCorners: Point[];
-    filter: ScanFilter;
-    rotation: number;
-    warpedOriginalBase64?: string;
-    filteredUri?: string;
-  } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editTab, setEditTab] = useState<'filters' | 'adjust'>('filters');
+  const [docName, setDocName] = useState(defaultDocName);
 
   const [capturing, setCapturing] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [flashEffect, setFlashEffect] = useState(false);
-
   const [webViewReady, setWebViewReady] = useState(false);
-  const [cropImgLayout, setCropImgLayout] = useState({ width: 0, height: 0 });
-  const [nativeLaunched, setNativeLaunched] = useState(false);
-  const [fallbackCamera, setFallbackCamera] = useState(false);
 
   const cmdIdRef = useRef(1);
   const pendingCmdsRef = useRef<
     Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>
   >(new Map());
+  const webViewReadyRef = useRef(false);
 
-  const hasExpoDocScanner = Boolean(
-    CameraView.isDocumentScannerAvailable &&
-    typeof CameraView.scanDocumentAsync === 'function'
-  );
-  const hasNativeMlKit = Boolean(NativeModules.PrintQDocumentScanner?.scanDocument);
+  // live detection bookkeeping
+  const busyRef = useRef(false);
+  const liveFrameRef = useRef<Promise<unknown> | null>(null);
+  const smoothedRef = useRef<Point[] | null>(null);
+  const liveAspectRef = useRef(0.5625);
+  const stableRef = useRef(0);
+  const missRef = useRef(0);
+  const awaitingChangeRef = useRef(false);
+  const lastCapturedQuadRef = useRef<Point[] | null>(null);
 
-  const makeStamp = () =>
-    new Date()
-      .toISOString()
-      .replace(/[-:T.Z]/g, '')
-      .slice(0, 14);
+  const preset = QUALITY_PRESETS[settings.quality];
+
+  // ------------------------------------------------------------------ lifecycle
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    loadScanSettings().then((s) => {
+      if (!alive) return;
+      setSettings(s);
+      setMode(s.defaultMode);
+      setDocName(defaultDocName());
+    });
+    return () => {
+      alive = false;
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (visible && permission && !permission.granted && permission.canAskAgain) {
+      requestPermission();
+    }
+  }, [visible, permission, requestPermission]);
+
+  /** Switches screens. The camera unmounts off the camera screen, so its "ready" flag resets too. */
+  const showView = (next: ScreenView) => {
+    if (next !== 'camera') setCameraReady(false);
+    setView(next);
+  };
+
+  const updateSettings = useCallback((next: ScanSettings) => {
+    setSettings(next);
+    saveScanSettings(next);
+  }, []);
+
+  const resetLive = () => {
+    smoothedRef.current = null;
+    stableRef.current = 0;
+    missRef.current = 0;
+    setLive(null);
+  };
 
   const resetAndClose = useCallback(() => {
     setView('camera');
@@ -263,116 +219,50 @@ export function DocumentScannerModal({
     setEditingBatchId(null);
     setCapturing(false);
     setProcessing(false);
+    setBusyLabel(null);
     setSaving(false);
     setFlashEffect(false);
-    setNativeLaunched(false);
-    setFallbackCamera(false);
-    onClose();
-  }, [onClose]);
+    setWebViewReady(false); // the engine WebView unmounts with the modal and reloads next time
+    setCameraReady(false);
+    setCameraLayout({ w: 0, h: 0 });
+    setCameraSession((s) => s + 1);
+    busyRef.current = false;
+    awaitingChangeRef.current = false;
+    lastCapturedQuadRef.current = null;
+    smoothedRef.current = null;
+    stableRef.current = 0;
+    setLive(null);
+    onCloseRef.current();
+  }, []);
 
-  // Launch Google ML Kit Document Scanner (built into expo-camera SDK 58) immediately on open
-  useEffect(() => {
-    if (!visible) {
-      setNativeLaunched(false);
-      return;
-    }
-    if (!hasExpoDocScanner || nativeLaunched) return;
+  // ------------------------------------------------------------------ canvas engine bridge
 
-    let cancelled = false;
-    setNativeLaunched(true);
-
-    (async () => {
-      try {
-        const result = await CameraView.scanDocumentAsync({ requestPdf: true });
-        if (cancelled) return;
-
-        if (!result || (!result.pdfUri && (!result.pages || result.pages.length === 0))) {
-          resetAndClose();
-          return;
-        }
-
-        setSaving(true);
-        const stamp = makeStamp();
-        const pageCount = result.pages?.length || 1;
-        const name =
-          pageCount > 1 ? `BatchScan_${pageCount}p_${stamp}.pdf` : `Scan_${stamp}.pdf`;
-
-        let finalPdfUri: string;
-        if (result.pdfUri) {
-          const dir = `${FileSystem.documentDirectory}scans/`;
-          await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-          finalPdfUri = `${dir}${name}`;
-          await FileSystem.copyAsync({ from: result.pdfUri, to: finalPdfUri });
-        } else {
-          finalPdfUri = await buildPdfFromJpegUris(result.pages, name);
-        }
-
-        const saved = await saveLocalFile({
-          uri: finalPdfUri,
-          name,
-          mimeType: 'application/pdf',
-        });
-        if (!cancelled) {
-          resetAndClose();
-          onScanned(saved);
-        }
-      } catch {
-        if (!cancelled) {
-          setSaving(false);
-          setFallbackCamera(true);
-        }
+  const sendCanvasCommand = useCallback((payload: Record<string, any>, timeoutMs = 12000): Promise<any> => {
+    return new Promise((resolve, reject) => {
+      if (!webViewRef.current || !webViewReadyRef.current) {
+        reject(new Error('Image engine is still starting. Please try again.'));
+        return;
       }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [visible, hasExpoDocScanner, nativeLaunched, resetAndClose, onScanned]);
-
-  useEffect(() => {
-    if (
-      visible &&
-      !hasExpoDocScanner &&
-      permission &&
-      !permission.granted &&
-      permission.canAskAgain
-    ) {
-      requestPermission();
-    }
-  }, [visible, hasExpoDocScanner, permission, requestPermission]);
-
-  const sendCanvasCommand = useCallback(
-    (payload: Record<string, any>, timeoutMs = 10000): Promise<any> => {
-      return new Promise((resolve, reject) => {
-        if (!webViewRef.current || !webViewReady) {
-          reject(new Error('Canvas engine not ready'));
-          return;
-        }
-        const id = cmdIdRef.current++;
-        const timer = setTimeout(() => {
-          pendingCmdsRef.current.delete(id);
-          reject(new Error('Canvas command timeout'));
-        }, timeoutMs);
-
-        pendingCmdsRef.current.set(id, {
-          resolve: (val) => {
-            clearTimeout(timer);
-            resolve(val);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-        });
-
-        const fullCmd = { ...payload, id };
-        webViewRef.current.injectJavaScript(
-          `window.handleScannerCommand(${JSON.stringify(fullCmd)}); true;`
-        );
+      const id = cmdIdRef.current++;
+      const timer = setTimeout(() => {
+        pendingCmdsRef.current.delete(id);
+        reject(new Error('Image processing timed out'));
+      }, timeoutMs);
+      pendingCmdsRef.current.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
       });
-    },
-    [webViewReady]
-  );
+      webViewRef.current.injectJavaScript(
+        `window.handleScannerCommand(${JSON.stringify({ ...payload, id })}); true;`
+      );
+    });
+  }, []);
 
   const handleWebViewMessage = useCallback((event: WebViewMessageEvent) => {
     try {
@@ -384,334 +274,466 @@ export function DocumentScannerModal({
       const pending = pendingCmdsRef.current.get(msg.id);
       if (!pending) return;
       pendingCmdsRef.current.delete(msg.id);
-      if (msg.type === 'error') {
-        pending.reject(new Error(msg.message || 'Canvas error'));
-      } else {
-        pending.resolve(msg);
-      }
+      if (msg.type === 'error') pending.reject(new Error(msg.message || 'Image engine error'));
+      else pending.resolve(msg);
     } catch {
-      // Ignore malformed messages
+      // ignore malformed messages
     }
   }, []);
 
-  const writeBase64Jpeg = async (base64: string, prefix: string): Promise<string> => {
-    const dir = `${FileSystem.cacheDirectory}scan_pages/`;
-    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-    const uri = `${dir}${prefix}_${Date.now()}.jpg`;
-    await FileSystem.writeAsStringAsync(uri, base64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    return uri;
+  const detectCorners = async (base64: string, refine: boolean, timeoutMs = 8000) => {
+    try {
+      const det = await sendCanvasCommand({ type: 'detect', base64, refine }, timeoutMs);
+      if (det?.detected && Array.isArray(det.corners) && det.corners.length === 4) {
+        return { corners: det.corners as Point[], confidence: Number(det.confidence) || 0 };
+      }
+    } catch {
+      // treated as "not found"
+    }
+    return null;
   };
 
-  const savePagesAsPdf = async (uris: string[], isBatch: boolean) => {
-    if (uris.length === 0) return;
-    setSaving(true);
-    try {
-      const stamp = makeStamp();
-      const name =
-        isBatch && uris.length > 1
-          ? `BatchScan_${uris.length}p_${stamp}.pdf`
-          : `Scan_${stamp}.pdf`;
-      const pdfUri = await buildPdfFromJpegUris(uris, name);
-      const saved = await saveLocalFile({
-        uri: pdfUri,
-        name,
-        mimeType: 'application/pdf',
-      });
-      resetAndClose();
-      onScanned(saved);
-    } catch (err: any) {
-      Alert.alert('Save Failed', err?.message || 'Could not generate PDF from scanned pages.');
-    } finally {
-      setSaving(false);
+  /** Straightens + filters a page from its raw photo. */
+  const renderPage = async (
+    rawUri: string,
+    corners: Point[],
+    filter: ScanFilter,
+    rotation: number,
+    adjust: ScanAdjustments
+  ) => {
+    const base64 = await readBase64(rawUri);
+    const res = await sendCanvasCommand(
+      {
+        type: 'warp',
+        base64,
+        corners,
+        filter,
+        rotation,
+        adjust,
+        maxOutDim: preset.pageDim,
+        jpegQuality: preset.jpeg,
+      },
+      25000
+    );
+    const uri = await writeBase64Jpeg(res.base64, `page_${filter}`);
+    return { uri, outAspect: res.width && res.height ? res.width / res.height : 0.72 };
+  };
+
+  // ------------------------------------------------------------------ live edge detection
+
+  const liveEnabled =
+    visible &&
+    view === 'camera' &&
+    canResizeNatively &&
+    webViewReady &&
+    cameraReady &&
+    Boolean(permission?.granted) &&
+    !busyLabel;
+
+  const handleCaptureRef = useRef<(trigger: 'manual' | 'auto') => void>(() => {});
+  const autoCaptureRef = useRef(settings.autoCapture);
+
+  const onLiveDetection = (result: { corners: Point[]; confidence: number } | null, aspect: number) => {
+    liveAspectRef.current = aspect;
+    if (!result) {
+      missRef.current += 1;
+      stableRef.current = 0;
+      if (missRef.current >= 2) {
+        smoothedRef.current = null;
+        awaitingChangeRef.current = false; // page left the frame: ready for the next one
+        setLive(null);
+      }
+      return;
+    }
+    missRef.current = 0;
+    const prev = smoothedRef.current;
+    const delta = maxCornerDelta(prev, result.corners);
+    // Adaptive smoothing: damp sub-pixel jitter while the page is still, follow real movement at once.
+    const follow = Math.min(1, Math.max(0.35, delta / 0.04));
+    const smoothed = prev && delta < 0.12 ? blendQuads(prev, result.corners, follow) : result.corners;
+    smoothedRef.current = smoothed;
+    stableRef.current = delta < STABLE_DELTA ? stableRef.current + 1 : 0;
+
+    if (
+      awaitingChangeRef.current &&
+      maxCornerDelta(lastCapturedQuadRef.current, result.corners) > 0.1
+    ) {
+      awaitingChangeRef.current = false;
+    }
+
+    setLive({ corners: smoothed, aspect, stable: stableRef.current, awaiting: awaitingChangeRef.current });
+
+    if (
+      autoCaptureRef.current &&
+      !awaitingChangeRef.current &&
+      !busyRef.current &&
+      stableRef.current >= STABLE_FRAMES &&
+      result.confidence >= AUTO_CAPTURE_CONFIDENCE
+    ) {
+      stableRef.current = 0;
+      handleCaptureRef.current('auto');
     }
   };
+  const onLiveDetectionRef = useRef(onLiveDetection);
 
-  const handleNativeAutoScan = async () => {
-    const nativeScanner = NativeModules.PrintQDocumentScanner;
-    if (!nativeScanner?.scanDocument) return;
-
-    try {
-      setSaving(true);
-      const result = await nativeScanner.scanDocument(mode);
-      const stamp = makeStamp();
-
-      if (result?.pdfUri) {
-        const pageCount = result.pdfPageCount || result.pageCount || 1;
-        const name =
-          mode === 'batch' && pageCount > 1
-            ? `BatchScan_${pageCount}p_${stamp}.pdf`
-            : `Scan_${stamp}.pdf`;
-        const dir = `${FileSystem.documentDirectory}scans/`;
-        await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-        const dest = `${dir}${name}`;
-        await FileSystem.copyAsync({ from: result.pdfUri, to: dest });
-        const saved = await saveLocalFile({
-          uri: dest,
-          name,
-          mimeType: 'application/pdf',
-        });
-        resetAndClose();
-        onScanned(saved);
-        return;
+  useEffect(() => {
+    if (!liveEnabled) return;
+    let cancelled = false;
+    (async () => {
+      while (!cancelled) {
+        const cam = cameraRef.current;
+        if (!cam || busyRef.current) {
+          await sleep(150);
+          continue;
+        }
+        try {
+          const framePromise = captureFrame(cam, LIVE_FRAME_DIM, 0.6, false);
+          liveFrameRef.current = framePromise;
+          const frame = await framePromise;
+          liveFrameRef.current = null;
+          if (cancelled || busyRef.current) continue;
+          // refine: re-fit each side on the full frame for pixel-accurate live corners
+          const det = await detectCorners(frame.base64, true, 2500);
+          if (cancelled) break;
+          onLiveDetectionRef.current(det, frame.width / frame.height);
+        } catch {
+          liveFrameRef.current = null;
+          await sleep(400);
+        }
+        await sleep(40);
       }
+    })();
+    return () => {
+      cancelled = true;
+      smoothedRef.current = null;
+      stableRef.current = 0;
+      missRef.current = 0;
+      setLive(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveEnabled]);
 
-      if (Array.isArray(result?.pages) && result.pages.length > 0) {
-        await savePagesAsPdf(result.pages, mode === 'batch');
-      }
-    } catch (err: any) {
-      if (err?.code !== 'SCAN_CANCELLED') {
-        Alert.alert('Scanner Error', err?.message || 'Auto-edge scanner unavailable.');
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
+  // ------------------------------------------------------------------ capture & import
 
   const triggerShutterFlash = () => {
     setFlashEffect(true);
     setTimeout(() => setFlashEffect(false), 120);
   };
 
-  const handleCapture = async () => {
-    if (!cameraRef.current || capturing || saving) return;
-    setCapturing(true);
-
+  const addBatchPage = async (rawUri: string, rawAspect: number, corners: Point[], detected: boolean) => {
+    const filter = settings.defaultFilter;
+    let uri = rawUri;
+    let outAspect = rawAspect;
     try {
-      triggerShutterFlash();
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.88,
-        base64: true,
-        shutterSound: true,
-      });
-      if (!photo?.uri) return;
+      const r = await renderPage(rawUri, corners, filter, 0, DEFAULT_ADJUSTMENTS);
+      uri = r.uri;
+      outAspect = r.outAspect;
+    } catch {
+      // keep the raw photo if processing fails
+    }
+    setPages((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.round(Math.random() * 1e6)}`,
+        uri,
+        rawUri,
+        rawAspect,
+        corners,
+        autoCorners: detected ? corners : FULL_CORNERS,
+        filter,
+        rotation: 0,
+        adjust: DEFAULT_ADJUSTMENTS,
+        outAspect,
+      },
+    ]);
+  };
 
-      const base64 =
-        photo.base64 ||
-        (await FileSystem.readAsStringAsync(photo.uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        }));
+  /** Straightens + enhances a draft page and opens the result screen. */
+  const processDraft = async (base: Draft) => {
+    const base64 = await readBase64(base.rawUri);
+    const orig = await sendCanvasCommand(
+      {
+        type: 'warp',
+        base64,
+        corners: base.corners,
+        filter: 'original',
+        rotation: base.rotation,
+        maxOutDim: preset.pageDim,
+        jpegQuality: 0.95,
+      },
+      25000
+    );
+    const warpedOriginalBase64 = orig.base64 as string;
+    let display = warpedOriginalBase64;
+    if (base.filter !== 'original' || hasAdjustments(base.adjust)) {
+      const f = await sendCanvasCommand(
+        {
+          type: 'filter',
+          base64: warpedOriginalBase64,
+          filter: base.filter,
+          rotation: 0,
+          adjust: base.adjust,
+          jpegQuality: preset.jpeg,
+        },
+        15000
+      );
+      display = f.base64;
+    }
+    const filteredUri = await writeBase64Jpeg(display, `scan_${base.filter}`);
+    setDraft({ ...base, warpedOriginalBase64, filteredUri, outAspect: orig.width / orig.height });
+    showView('filter_edit');
+  };
 
-      let detectedCorners: Point[] = DEFAULT_CORNERS;
-      let aspect =
-        photo.width && photo.height
-          ? Math.min(photo.width, photo.height) / Math.max(photo.width, photo.height)
-          : 0.75;
-
-      if (webViewReady && base64) {
-        try {
-          const det = await sendCanvasCommand({ type: 'detect', base64 }, 5000);
-          if (det?.imgWidth && det?.imgHeight) {
-            aspect = det.imgWidth / det.imgHeight;
-          }
-          if (det?.detected && Array.isArray(det.corners) && det.corners.length === 4) {
-            detectedCorners = det.corners;
-          }
-        } catch {
-          // Keep default corners
-        }
+  /**
+   * Single scan: the page is cropped and enhanced right away and the finished result is shown.
+   * Only when that fails (or no usable outline was found) does the manual crop screen open.
+   */
+  const openCapturedPage = async (rawUri: string, aspect: number, corners: Point[], detected: boolean) => {
+    const base: Draft = {
+      rawUri,
+      aspect,
+      corners,
+      autoCorners: detected ? corners : FULL_CORNERS,
+      filter: settings.defaultFilter,
+      rotation: 0,
+      adjust: DEFAULT_ADJUSTMENTS,
+    };
+    setEditingBatchId(null);
+    setEditTab('filters');
+    if (detected && isValidQuad(corners, aspect)) {
+      setBusyLabel('Processing document...');
+      try {
+        await processDraft(base);
+        return;
+      } catch {
+        // fall through to manual cropping
+      } finally {
+        setBusyLabel(null);
       }
+    }
+    setDraft(base);
+    showView('crop_edit');
+  };
+
+  const handleCapture = async (trigger: 'manual' | 'auto') => {
+    const cam = cameraRef.current;
+    if (!cam || busyRef.current || saving) return;
+    busyRef.current = true;
+    setCapturing(true);
+    const liveCorners = smoothedRef.current;
+    try {
+      // let an in-flight preview frame finish so the two captures don't collide
+      if (liveFrameRef.current) await liveFrameRef.current.catch(() => undefined);
+      triggerShutterFlash();
+      const shot = await captureFrame(cam, preset.captureDim, 0.92, true);
+      const aspect = shot.width && shot.height ? shot.width / shot.height : 0.75;
+
+      const found = await detectCorners(shot.base64, true);
+      const corners = found?.corners ?? liveCorners ?? FULL_CORNERS;
+      const detected = Boolean(found || liveCorners);
+
+      awaitingChangeRef.current = true;
+      lastCapturedQuadRef.current = corners;
+      stableRef.current = 0;
 
       if (mode === 'single') {
-        setEditingBatchId(null);
-        setDraft({
-          rawUri: photo.uri,
-          rawBase64: base64,
-          aspect,
-          corners: detectedCorners,
-          autoCorners: detectedCorners,
-          filter: 'magic',
-          rotation: 0,
-        });
-        setView('crop_edit');
+        await openCapturedPage(shot.uri, aspect, corners, detected);
       } else {
-        // Batch mode: auto perspective-warp + Magic Color filter just like CamScanner
-        let finalUri = photo.uri;
-        if (webViewReady && base64) {
-          try {
-            const warped = await sendCanvasCommand(
-              {
-                type: 'warp',
-                base64,
-                corners: detectedCorners,
-                filter: 'magic',
-                rotation: 0,
-              },
-              9000
-            );
-            if (warped?.base64) {
-              finalUri = await writeBase64Jpeg(warped.base64, 'batch_scan');
-            }
-          } catch {
-            // Fall back to raw photo if warp fails
-          }
-        }
-        setPages((prev) => [
-          ...prev,
-          {
-            id: `${Date.now()}-${prev.length + 1}`,
-            uri: finalUri,
-            rawUri: photo.uri,
-            rawBase64: base64,
-            aspect,
-            corners: detectedCorners,
-            autoCorners: detectedCorners,
-            filter: 'magic',
-            rotation: 0,
-          },
-        ]);
+        await addBatchPage(shot.uri, aspect, corners, detected);
       }
     } catch (err: any) {
-      Alert.alert('Capture Failed', err?.message || 'Could not capture photo.');
+      if (trigger === 'manual') {
+        Alert.alert('Capture failed', err?.message || 'Could not capture photo.');
+      }
     } finally {
+      busyRef.current = false;
       setCapturing(false);
     }
   };
 
-  /** Step 1 -> Step 2: Perspective-warp the cropped quad and show CamScanner filter preview */
+  // Keep the latest props and handlers reachable from long-lived async loops and gesture callbacks.
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+    onScannedRef.current = onScanned;
+    webViewReadyRef.current = webViewReady;
+    autoCaptureRef.current = settings.autoCapture;
+    onLiveDetectionRef.current = onLiveDetection;
+    handleCaptureRef.current = handleCapture;
+  });
+
+  const handleImportGallery = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: mode === 'batch',
+      allowsEditing: false,
+      quality: 1,
+      base64: !canResizeNatively,
+    });
+    if (result.canceled || !result.assets?.length) return;
+
+    busyRef.current = true;
+    try {
+      if (mode === 'single') {
+        setBusyLabel('Finding page edges...');
+        const asset = result.assets[0];
+        const img = await prepareFromUri(asset.uri, asset.width, asset.height, preset.captureDim, 0.92, asset.base64);
+        const found = await detectCorners(img.base64, true);
+        await openCapturedPage(
+          img.uri,
+          img.width && img.height ? img.width / img.height : 0.75,
+          found?.corners ?? FULL_CORNERS,
+          Boolean(found)
+        );
+      } else {
+        for (let i = 0; i < result.assets.length; i++) {
+          setBusyLabel(`Processing page ${i + 1} of ${result.assets.length}...`);
+          const a = result.assets[i];
+          const img = await prepareFromUri(a.uri, a.width, a.height, preset.captureDim, 0.92, a.base64);
+          const found = await detectCorners(img.base64, true);
+          await addBatchPage(img.uri, img.width / img.height || 0.75, found?.corners ?? FULL_CORNERS, Boolean(found));
+        }
+      }
+    } catch (err: any) {
+      Alert.alert('Import failed', err?.message || 'Could not import the selected image.');
+    } finally {
+      busyRef.current = false;
+      setBusyLabel(null);
+    }
+  };
+
+  // ------------------------------------------------------------------ saving
+
+  const savePagesAsPdf = async (uris: string[], firstPageAspect?: number) => {
+    if (uris.length === 0) return;
+    setSaving(true);
+    try {
+      const name = toPdfFileName(docName);
+      const pdfUri = await buildPdfFromJpegUris(uris, name, {
+        pageSize: settings.pageSize,
+        firstPageAspect,
+      });
+      const saved = await saveLocalFile({
+        uri: pdfUri,
+        name,
+        mimeType: 'application/pdf',
+        previewUri: uris[0],
+        previewUris: uris,
+      });
+      resetAndClose();
+      onScannedRef.current(saved);
+    } catch (err: any) {
+      Alert.alert('Save failed', err?.message || 'Could not create the PDF from the scanned pages.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ------------------------------------------------------------------ crop & enhance
+
   const handleProceedToFilter = async () => {
     if (!draft || processing) return;
+    if (!isValidQuad(draft.corners, draft.aspect)) {
+      Alert.alert('Check the corners', 'The page outline crosses itself. Drag the corners onto the page corners.');
+      return;
+    }
     setProcessing(true);
     try {
-      // First warp to clean 'original' so switching filters in Step 2 is instant
-      const origRes = await sendCanvasCommand(
-        {
-          type: 'warp',
-          base64: draft.rawBase64,
-          corners: draft.corners,
-          filter: 'original',
-          rotation: draft.rotation,
-        },
-        10000
-      );
-      const warpedOriginalBase64 = origRes.base64 as string;
-
-      let displayBase64 = warpedOriginalBase64;
-      if (draft.filter !== 'original') {
-        const filtRes = await sendCanvasCommand(
-          {
-            type: 'filter',
-            base64: warpedOriginalBase64,
-            filter: draft.filter,
-            rotation: 0,
-          },
-          8000
-        );
-        displayBase64 = filtRes.base64;
-      }
-
-      const filteredUri = await writeBase64Jpeg(displayBase64, `scan_${draft.filter}`);
-      setDraft((prev) =>
-        prev
-          ? {
-            ...prev,
-            warpedOriginalBase64,
-            filteredUri,
-          }
-          : prev
-      );
-      setView('filter_edit');
+      await processDraft(draft);
     } catch (err: any) {
-      Alert.alert('Crop Failed', err?.message || 'Could not straighten scanned page.');
+      Alert.alert('Crop failed', err?.message || 'Could not straighten the page.');
     } finally {
       setProcessing(false);
     }
   };
 
-  /** Live-switch CamScanner filter on the straightened page */
-  const handleSelectFilter = async (nextFilter: ScanFilter) => {
-    if (!draft || !draft.warpedOriginalBase64 || processing) return;
-    if (draft.filter === nextFilter) return;
+  /** Re-renders the straightened page with a filter / adjustment combination. */
+  const applyLook = async (filter: ScanFilter, adjust: ScanAdjustments) => {
+    if (!draft?.warpedOriginalBase64) return;
     setProcessing(true);
     try {
-      let outBase64 = draft.warpedOriginalBase64;
-      if (nextFilter !== 'original') {
+      let out = draft.warpedOriginalBase64;
+      if (filter !== 'original' || hasAdjustments(adjust)) {
         const res = await sendCanvasCommand(
-          {
-            type: 'filter',
-            base64: draft.warpedOriginalBase64,
-            filter: nextFilter,
-            rotation: 0,
-          },
-          8000
+          { type: 'filter', base64: draft.warpedOriginalBase64, filter, rotation: 0, adjust, jpegQuality: preset.jpeg },
+          15000
         );
-        outBase64 = res.base64;
+        out = res.base64;
       }
-      const nextUri = await writeBase64Jpeg(outBase64, `scan_${nextFilter}`);
-      setDraft((prev) =>
-        prev ? { ...prev, filter: nextFilter, filteredUri: nextUri } : prev
-      );
+      const uri = await writeBase64Jpeg(out, `scan_${filter}`);
+      setDraft((prev) => (prev ? { ...prev, filter, adjust, filteredUri: uri } : prev));
     } catch {
-      // Keep current filter
+      // keep the current look
     } finally {
       setProcessing(false);
     }
   };
 
-  /** Rotate in Filter view */
+  const handleSelectFilter = (next: ScanFilter) => {
+    if (!draft || processing || draft.filter === next) return;
+    applyLook(next, draft.adjust);
+  };
+
+  const handleAdjustLive = (key: keyof ScanAdjustments, value: number) => {
+    setDraft((prev) => (prev ? { ...prev, adjust: { ...prev.adjust, [key]: value } } : prev));
+  };
+
+  const handleAdjustDone = (key: keyof ScanAdjustments, value: number) => {
+    if (!draft) return;
+    applyLook(draft.filter, { ...draft.adjust, [key]: value });
+  };
+
   const handleRotateInFilter = async () => {
-    if (!draft || !draft.warpedOriginalBase64 || processing) return;
+    if (!draft?.warpedOriginalBase64 || processing) return;
     setProcessing(true);
     try {
-      const nextRot = (draft.rotation + 90) % 360;
-      const rotOrig = await sendCanvasCommand(
-        {
-          type: 'filter',
-          base64: draft.warpedOriginalBase64,
-          filter: 'original',
-          rotation: 90,
-        },
-        8000
+      const rot = await sendCanvasCommand(
+        { type: 'filter', base64: draft.warpedOriginalBase64, filter: 'original', rotation: 90, jpegQuality: 0.95 },
+        15000
       );
-      const newOrigBase64 = rotOrig.base64 as string;
-      let displayBase64 = newOrigBase64;
-      if (draft.filter !== 'original') {
-        const filt = await sendCanvasCommand(
-          {
-            type: 'filter',
-            base64: newOrigBase64,
-            filter: draft.filter,
-            rotation: 0,
-          },
-          8000
+      const newOrig = rot.base64 as string;
+      let display = newOrig;
+      if (draft.filter !== 'original' || hasAdjustments(draft.adjust)) {
+        const f = await sendCanvasCommand(
+          { type: 'filter', base64: newOrig, filter: draft.filter, rotation: 0, adjust: draft.adjust, jpegQuality: preset.jpeg },
+          15000
         );
-        displayBase64 = filt.base64;
+        display = f.base64;
       }
-      const nextUri = await writeBase64Jpeg(displayBase64, `scan_rot`);
+      const uri = await writeBase64Jpeg(display, 'scan_rot');
       setDraft((prev) =>
         prev
           ? {
-            ...prev,
-            rotation: nextRot,
-            warpedOriginalBase64: newOrigBase64,
-            filteredUri: nextUri,
-          }
+              ...prev,
+              rotation: (prev.rotation + 90) % 360,
+              warpedOriginalBase64: newOrig,
+              filteredUri: uri,
+              outAspect: rot.width / rot.height,
+            }
           : prev
       );
     } catch {
-      // Ignore
+      // ignore
     } finally {
       setProcessing(false);
     }
   };
 
-  /** Finish Step 2: Save Single PDF OR update edited Batch page */
   const handleConfirmFilteredPage = async () => {
     if (!draft) return;
     const finalUri = draft.filteredUri || draft.rawUri;
-
     if (editingBatchId) {
       setPages((prev) =>
         prev.map((p) =>
           p.id === editingBatchId
             ? {
-              ...p,
-              uri: finalUri,
-              corners: draft.corners,
-              filter: draft.filter,
-              rotation: draft.rotation,
-            }
+                ...p,
+                uri: finalUri,
+                corners: draft.corners,
+                filter: draft.filter,
+                rotation: draft.rotation,
+                adjust: draft.adjust,
+                outAspect: draft.outAspect ?? p.outAspect,
+              }
             : p
         )
       );
@@ -720,165 +742,153 @@ export function DocumentScannerModal({
       setView('batch_review');
       return;
     }
-
-    await savePagesAsPdf([finalUri], false);
+    await savePagesAsPdf([finalUri], draft.outAspect);
   };
 
-  const handleOpenBatchPageEditor = (page: ScannedPage) => {
+  const leaveCrop = () => {
+    if (editingBatchId) {
+      setEditingBatchId(null);
+      setDraft(null);
+      setView('batch_review');
+    } else {
+      setDraft(null);
+      resetLive();
+      setView('camera');
+    }
+  };
+
+  const fullFrameSelected = draft ? maxCornerDelta(draft.corners, FULL_CORNERS) < 0.02 : false;
+
+  const handleToggleAllOrAuto = () => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return { ...prev, corners: fullFrameSelected ? prev.autoCorners : FULL_CORNERS };
+    });
+  };
+
+  // ------------------------------------------------------------------ batch page management
+
+  const openBatchPageEditor = (page: ScannedPage) => {
     setEditingBatchId(page.id);
+    setEditTab('filters');
     setDraft({
       rawUri: page.rawUri,
-      rawBase64: page.rawBase64,
-      aspect: page.aspect,
+      aspect: page.rawAspect,
       corners: page.corners,
       autoCorners: page.autoCorners,
       filter: page.filter,
       rotation: page.rotation,
+      adjust: page.adjust,
     });
     setView('crop_edit');
   };
 
-  const handleImportGallery = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsMultipleSelection: mode === 'batch',
-      allowsEditing: false,
-      quality: 0.9,
-      base64: true,
-    });
-    if (result.canceled || !result.assets?.length) return;
-
-    if (mode === 'single') {
-      const asset = result.assets[0];
-      const base64 =
-        asset.base64 ||
-        (await FileSystem.readAsStringAsync(asset.uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        }));
-      let corners = DEFAULT_CORNERS;
-      if (webViewReady && base64) {
-        try {
-          const det = await sendCanvasCommand({ type: 'detect', base64 }, 4000);
-          if (det?.detected && Array.isArray(det.corners) && det.corners.length === 4) {
-            corners = det.corners;
-          }
-        } catch {
-          // Keep defaults
-        }
-      }
-      const aspect =
-        asset.width && asset.height ? asset.width / asset.height : 0.75;
-      setEditingBatchId(null);
-      setDraft({
-        rawUri: asset.uri,
-        rawBase64: base64,
-        aspect,
-        corners,
-        autoCorners: corners,
-        filter: 'magic',
-        rotation: 0,
-      });
-      setView('crop_edit');
-    } else {
-      const added: ScannedPage[] = [];
-      for (let i = 0; i < result.assets.length; i++) {
-        const a = result.assets[i];
-        const b64 =
-          a.base64 ||
-          (await FileSystem.readAsStringAsync(a.uri, {
-            encoding: FileSystem.EncodingType.Base64,
-          }));
-        added.push({
-          id: `${Date.now()}-${i}`,
-          uri: a.uri,
-          rawUri: a.uri,
-          rawBase64: b64,
-          aspect: a.width && a.height ? a.width / a.height : 0.75,
-          corners: FULL_CORNERS,
-          autoCorners: DEFAULT_CORNERS,
-          filter: 'original',
-          rotation: 0,
-        });
-      }
-      setPages((prev) => [...prev, ...added]);
-    }
-  };
-
-  const cycleFlash = () => {
-    setFlash((prev) => (prev === 'off' ? 'on' : prev === 'on' ? 'auto' : 'off'));
-  };
-
-  const flashIconName =
-    flash === 'on' ? 'flash' : flash === 'auto' ? 'flash-outline' : 'flash-off-outline';
-
-  const handleRemovePage = (id: string) => {
+  const removePage = (id: string) => {
     setPages((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (next.length === 0) {
+        resetLive();
         setView('camera');
       }
       return next;
     });
   };
 
-  const updateDraftCorner = useCallback((index: number, nextPt: Point) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      const nextCorners = [...prev.corners];
-      nextCorners[index] = nextPt;
-      return { ...prev, corners: nextCorners };
-    });
-  }, []);
-
-  const isFullSelected = useMemo(() => {
-    if (!draft) return false;
-    return (
-      Math.abs(draft.corners[0].x - 0.02) < 0.02 &&
-      Math.abs(draft.corners[0].y - 0.02) < 0.02 &&
-      Math.abs(draft.corners[2].x - 0.98) < 0.02 &&
-      Math.abs(draft.corners[2].y - 0.98) < 0.02
-    );
-  }, [draft]);
-
-  const handleToggleAllOrAuto = () => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        corners: isFullSelected ? prev.autoCorners : FULL_CORNERS,
-      };
+  const movePage = (id: string, dir: -1 | 1) => {
+    setPages((prev) => {
+      const i = prev.findIndex((p) => p.id === id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= prev.length) return prev;
+      const next = prev.slice();
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
     });
   };
 
-  const handleCropImgLayout = (e: LayoutChangeEvent) => {
+  const duplicatePage = (id: string) => {
+    setPages((prev) => {
+      const i = prev.findIndex((p) => p.id === id);
+      if (i < 0) return prev;
+      const copy = { ...prev[i], id: `${Date.now()}-${Math.round(Math.random() * 1e6)}` };
+      const next = prev.slice();
+      next.splice(i + 1, 0, copy);
+      return next;
+    });
+  };
+
+  const applyFilterToAll = async (filter: ScanFilter) => {
+    if (busyRef.current || pages.length === 0) return;
+    busyRef.current = true;
+    const snapshot = pages;
+    try {
+      for (let i = 0; i < snapshot.length; i++) {
+        setBusyLabel(`Applying ${FILTER_OPTIONS.find((f) => f.key === filter)?.label ?? filter} ${i + 1}/${snapshot.length}...`);
+        const p = snapshot[i];
+        const r = await renderPage(p.rawUri, p.corners, filter, p.rotation, p.adjust);
+        setPages((prev) => prev.map((q) => (q.id === p.id ? { ...q, uri: r.uri, outAspect: r.outAspect, filter } : q)));
+      }
+    } catch (err: any) {
+      Alert.alert('Filter failed', err?.message || 'Could not apply the filter to every page.');
+    } finally {
+      busyRef.current = false;
+      setBusyLabel(null);
+    }
+  };
+
+  // ------------------------------------------------------------------ render helpers
+
+  const onCameraLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
-    setCropImgLayout({ width, height });
+    setCameraLayout({ w: width, h: height });
   };
 
   const latestBatchPage = pages.length > 0 ? pages[pages.length - 1] : null;
+  const sharedFilter = pages.length > 0 && pages.every((p) => p.filter === pages[0].filter) ? pages[0].filter : null;
 
-  if (hasExpoDocScanner && !fallbackCamera) {
-    if (!visible || !saving) return null;
-    return (
-      <Modal visible transparent animationType="fade" onRequestClose={resetAndClose}>
-        <View style={styles.savingOverlay}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.savingText}>Saving scanned PDF...</Text>
-        </View>
-      </Modal>
-    );
+  let hint = 'Place the page inside the frame';
+  let hintActive = false;
+  if (canResizeNatively) {
+    if (!live) hint = 'Looking for the document...';
+    else if (settings.autoCapture && live.awaiting) hint = mode === 'batch' ? 'Captured. Next page...' : 'Captured';
+    else if (settings.autoCapture) {
+      hint = 'Hold steady...';
+      hintActive = true;
+    } else {
+      hint = 'Document found. Tap the shutter';
+      hintActive = true;
+    }
   }
+  if (mode === 'batch' && pages.length > 0) hint = `${pages.length} ${pages.length === 1 ? 'page' : 'pages'} · ${hint}`;
+
+  const livePoints =
+    live && cameraLayout.w > 0
+      ? photoToPreview(live.corners, live.aspect, cameraLayout.w, cameraLayout.h, 'cover')
+      : null;
+  const stableProgress = live && settings.autoCapture ? Math.min(1, live.stable / STABLE_FRAMES) : 0;
+
+  const nameField = (
+    <View style={styles.nameRow}>
+      <Ionicons name="document-text-outline" size={16} color="#9CA3AF" />
+      <TextInput
+        value={docName}
+        onChangeText={setDocName}
+        placeholder="File name"
+        placeholderTextColor="#6B7280"
+        style={styles.nameInput}
+        maxLength={80}
+        autoCorrect={false}
+        selectTextOnFocus
+        accessibilityLabel="PDF file name"
+      />
+      <Text style={styles.nameExt}>.pdf</Text>
+    </View>
+  );
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="fullScreen"
-      onRequestClose={resetAndClose}
-    >
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={resetAndClose}>
       <StatusBar barStyle="light-content" />
       <SafeAreaView style={styles.root}>
-        {/* Hidden headless HTML5 Canvas engine */}
+        {/* Hidden image engine */}
         <View style={styles.hiddenEngine} pointerEvents="none">
           <WebView
             ref={webViewRef}
@@ -889,7 +899,7 @@ export function DocumentScannerModal({
           />
         </View>
 
-        {/* ===================== 1. LIVE CAMERA ===================== */}
+        {/* ===================== 1. CAMERA ===================== */}
         {view === 'camera' && (
           <View style={styles.cameraContainer}>
             {!permission ? (
@@ -899,151 +909,124 @@ export function DocumentScannerModal({
             ) : !permission.granted ? (
               <View style={styles.centerBox}>
                 <Ionicons name="camera-outline" size={52} color="#9CA3AF" />
-                <Text style={styles.permTitle}>Camera Permission Needed</Text>
-                <Text style={styles.permDesc}>
-                  Allow camera access to scan documents in Single or Batch mode.
-                </Text>
+                <Text style={styles.permTitle}>Camera permission needed</Text>
+                <Text style={styles.permDesc}>Allow camera access to scan documents.</Text>
                 <TouchableOpacity style={styles.permBtn} onPress={requestPermission}>
-                  <Text style={styles.permBtnText}>Allow Camera</Text>
+                  <Text style={styles.permBtnText}>Allow camera</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.permCancel} onPress={handleImportGallery}>
+                  <Text style={styles.permCancelText}>Import from gallery instead</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.permCancel} onPress={resetAndClose}>
                   <Text style={styles.permCancelText}>Close</Text>
                 </TouchableOpacity>
               </View>
             ) : (
-              <>
+              <View style={styles.absFill} onLayout={onCameraLayout}>
+                {/*
+                  No `ratio` prop: with one, Android letterboxes the preview (FIT_CENTER) and it shows up
+                  shrunk. Without it the preview fills the screen and preview + photo share one aspect,
+                  so the live outline maps with plain "cover" scaling. The key gives every scanner
+                  session a fresh native camera view instead of reusing a stale one.
+                */}
                 <CameraView
+                  key={`camera-${cameraSession}`}
                   ref={cameraRef}
                   style={styles.absFill}
                   facing="back"
-                  flash={flash}
-                  ratio="16:9"
+                  animateShutter={false}
+                  onCameraReady={() => setCameraReady(true)}
                 />
 
-                {/* Clean CamScanner viewfinder frame */}
-                <View style={styles.overlayLayer} pointerEvents="none">
-                  <View style={styles.frameBox}>
-                    <View style={[styles.corner, styles.cornerTL]} />
-                    <View style={[styles.corner, styles.cornerTR]} />
-                    <View style={[styles.corner, styles.cornerBL]} />
-                    <View style={[styles.corner, styles.cornerBR]} />
+                {/* page outline from live detection, or a framing guide */}
+                {livePoints ? (
+                  <View style={styles.absFill} pointerEvents="none">
+                    <QuadLines points={livePoints} color={colors.primary} strokeWidth={3 + stableProgress * 2} />
+                    {livePoints.map((p, i) => (
+                      <View key={i} style={[styles.liveCorner, { left: p.x - 7, top: p.y - 7 }]} />
+                    ))}
                   </View>
-                </View>
+                ) : (
+                  <View style={styles.overlayLayer} pointerEvents="none">
+                    <View style={styles.frameBox}>
+                      <View style={[styles.corner, styles.cornerTL]} />
+                      <View style={[styles.corner, styles.cornerTR]} />
+                      <View style={[styles.corner, styles.cornerBL]} />
+                      <View style={[styles.corner, styles.cornerBR]} />
+                    </View>
+                  </View>
+                )}
 
                 {flashEffect && <View style={styles.shutterFlash} pointerEvents="none" />}
 
-                {/* Top Camera Bar */}
+                {/* Top bar */}
                 <View style={styles.topBar}>
                   <TouchableOpacity
                     style={styles.topIconBtn}
                     onPress={resetAndClose}
-                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    hitSlop={10}
                     accessibilityRole="button"
                     accessibilityLabel="Close scanner"
                   >
                     <Ionicons name="close" size={24} color="#FFFFFF" />
                   </TouchableOpacity>
+                </View>
 
-                  <View style={styles.topHintPill}>
-                    <Ionicons name="scan-outline" size={14} color={colors.primary} />
-                    <Text style={styles.topHintText}>
-                      {mode === 'batch' && pages.length > 0
-                        ? `${pages.length} ${pages.length === 1 ? 'page' : 'pages'} scanned`
-                        : 'Place page inside frame'}
-                    </Text>
+                <View style={styles.hintWrap} pointerEvents="none">
+                  <View style={[styles.topHintPill, hintActive && styles.topHintPillActive]}>
+                    <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
+                    <Text style={styles.topHintText}>{hint}</Text>
                   </View>
+                  {stableProgress > 0 && (
+                    <View style={styles.stableTrack}>
+                      <View style={[styles.stableFill, { width: `${stableProgress * 100}%` }]} />
+                    </View>
+                  )}
+                </View>
 
-                  <View style={styles.topRightRow}>
-                    <TouchableOpacity
-                      style={styles.topIconBtn}
-                      onPress={cycleFlash}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Toggle flash, currently ${flash}`}
-                    >
-                      <Ionicons
-                        name={flashIconName}
-                        size={20}
-                        color={flash === 'off' ? '#FFFFFF' : '#FACC15'}
-                      />
-                    </TouchableOpacity>
-
-                    {hasNativeMlKit && (
+                {/* Bottom deck */}
+                <View style={styles.bottomDeck}>
+                  <View style={styles.deckTopRow}>
+                    <View style={styles.modeTabsRow}>
+                      {(['single', 'batch'] as ScanMode[]).map((m) => (
+                        <TouchableOpacity
+                          key={m}
+                          style={[styles.modeTab, mode === m && styles.modeTabActive]}
+                          onPress={() => setMode(m)}
+                          accessibilityRole="tab"
+                          accessibilityState={{ selected: mode === m }}
+                        >
+                          <Text style={[styles.modeTabText, mode === m && styles.modeTabTextActive]}>
+                            {m === 'single' ? 'Single' : 'Batch'}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    {canResizeNatively && (
                       <TouchableOpacity
-                        style={styles.autoEdgeBtn}
-                        onPress={handleNativeAutoScan}
-                        hitSlop={8}
+                        style={[styles.autoCapturePill, settings.autoCapture && styles.autoCapturePillOn]}
+                        onPress={() => updateSettings({ ...settings, autoCapture: !settings.autoCapture })}
+                        accessibilityRole="switch"
+                        accessibilityState={{ checked: settings.autoCapture }}
+                        accessibilityLabel="Auto-capture"
                       >
-                        <Text style={styles.autoEdgeText}>Auto</Text>
+                        <Ionicons name="timer-outline" size={14} color="#FFFFFF" />
+                        <Text style={styles.autoCaptureText}>Auto {settings.autoCapture ? 'on' : 'off'}</Text>
                       </TouchableOpacity>
                     )}
                   </View>
-                </View>
 
-                {/* Bottom CamScanner Control Deck */}
-                <View style={styles.bottomDeck}>
-                  {/* Side-by-side Single / Batch tabs directly above shutter */}
-                  <View style={styles.modeTabsRow}>
-                    <TouchableOpacity
-                      style={[styles.modeTab, mode === 'single' && styles.modeTabActive]}
-                      onPress={() => setMode('single')}
-                      activeOpacity={0.8}
-                      accessibilityRole="tab"
-                      accessibilityLabel="Single page scan"
-                      accessibilityState={{ selected: mode === 'single' }}
-                    >
-                      <Text
-                        style={[
-                          styles.modeTabText,
-                          mode === 'single' && styles.modeTabTextActive,
-                        ]}
-                      >
-                        Single
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[styles.modeTab, mode === 'batch' && styles.modeTabActive]}
-                      onPress={() => setMode('batch')}
-                      activeOpacity={0.8}
-                      accessibilityRole="tab"
-                      accessibilityLabel="Batch multi-page scan"
-                      accessibilityState={{ selected: mode === 'batch' }}
-                    >
-                      <Text
-                        style={[
-                          styles.modeTabText,
-                          mode === 'batch' && styles.modeTabTextActive,
-                        ]}
-                      >
-                        Batch
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Shutter Row */}
                   <View style={styles.shutterRow}>
                     <View style={styles.sideSlot}>
                       {mode === 'batch' && latestBatchPage ? (
-                        <TouchableOpacity
-                          style={styles.batchThumbBtn}
-                          onPress={() => setView('batch_review')}
-                          activeOpacity={0.85}
-                        >
-                          <Image
-                            source={{ uri: latestBatchPage.uri }}
-                            style={styles.batchThumbImg}
-                          />
+                        <TouchableOpacity style={styles.batchThumbBtn} onPress={() => showView('batch_review')}>
+                          <Image source={{ uri: latestBatchPage.uri }} style={styles.batchThumbImg} />
                           <View style={styles.batchCountBadge}>
                             <Text style={styles.batchCountText}>{pages.length}</Text>
                           </View>
                         </TouchableOpacity>
                       ) : (
-                        <TouchableOpacity
-                          style={styles.galleryBtn}
-                          onPress={handleImportGallery}
-                          activeOpacity={0.8}
-                        >
+                        <TouchableOpacity style={styles.galleryBtn} onPress={handleImportGallery}>
                           <Ionicons name="images-outline" size={22} color="#FFFFFF" />
                           <Text style={styles.sideBtnLabel}>Import</Text>
                         </TouchableOpacity>
@@ -1051,12 +1034,11 @@ export function DocumentScannerModal({
                     </View>
 
                     <TouchableOpacity
-                      style={styles.shutterOuter}
-                      onPress={handleCapture}
+                      style={[styles.shutterOuter, hintActive && { borderColor: colors.primary }]}
+                      onPress={() => handleCapture('manual')}
                       disabled={capturing || saving}
-                      activeOpacity={0.8}
                       accessibilityRole="button"
-                      accessibilityLabel="Capture document page"
+                      accessibilityLabel="Capture page"
                       accessibilityState={{ disabled: capturing || saving, busy: capturing }}
                     >
                       <View style={styles.shutterInner}>
@@ -1070,14 +1052,14 @@ export function DocumentScannerModal({
 
                     <View style={styles.sideSlot}>
                       {mode === 'batch' && pages.length > 0 ? (
-                        <TouchableOpacity
-                          style={styles.doneBtn}
-                          onPress={() => setView('batch_review')}
-                          disabled={saving}
-                          activeOpacity={0.85}
-                        >
-                          <Ionicons name="checkmark" size={22} color="#FFFFFF" />
+                        <TouchableOpacity style={styles.doneBtn} onPress={() => showView('batch_review')} disabled={saving}>
+                          <Ionicons name="checkmark" size={20} color="#FFFFFF" />
                           <Text style={styles.doneBtnText}>Next</Text>
+                        </TouchableOpacity>
+                      ) : mode === 'batch' ? (
+                        <TouchableOpacity style={styles.galleryBtn} onPress={handleImportGallery}>
+                          <Ionicons name="images-outline" size={22} color="#FFFFFF" />
+                          <Text style={styles.sideBtnLabel}>Import</Text>
                         </TouchableOpacity>
                       ) : (
                         <View style={styles.sidePlaceholder} />
@@ -1085,137 +1067,70 @@ export function DocumentScannerModal({
                     </View>
                   </View>
                 </View>
-
-                {saving && (
-                  <View style={styles.savingOverlay}>
-                    <ActivityIndicator size="large" color={colors.primary} />
-                    <Text style={styles.savingText}>Creating PDF...</Text>
-                  </View>
-                )}
-              </>
+              </View>
             )}
           </View>
         )}
 
-        {/* ===================== 2. CAMSCANNER CROP & ROTATE ===================== */}
+        {/* ===================== 2. CROP ===================== */}
         {view === 'crop_edit' && draft && (
           <View style={styles.reviewRoot}>
             <View style={styles.reviewHeader}>
-              <TouchableOpacity
-                style={styles.topIconBtn}
-                onPress={() => {
-                  if (editingBatchId) {
-                    setEditingBatchId(null);
-                    setDraft(null);
-                    setView('batch_review');
-                  } else {
-                    setDraft(null);
-                    setView('camera');
-                  }
-                }}
-              >
+              <TouchableOpacity style={styles.topIconBtn} onPress={leaveCrop} accessibilityLabel="Back">
                 <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
               </TouchableOpacity>
               <View style={styles.reviewHeaderCenter}>
-                <Text style={styles.reviewTitle}>Crop Document</Text>
-                <Text style={styles.reviewSub}>Drag corners to align page edges</Text>
+                <Text style={styles.reviewTitle}>Adjust borders</Text>
+                <Text style={styles.reviewSub}>Drag corners or edges · a magnifier helps you align</Text>
               </View>
-              <TouchableOpacity
-                style={styles.topIconBtn}
-                onPress={resetAndClose}
-              >
+              <TouchableOpacity style={styles.topIconBtn} onPress={resetAndClose} accessibilityLabel="Close scanner">
                 <Ionicons name="close" size={22} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.reviewImageWrap}>
-              <View
-                style={[styles.cropBox, { aspectRatio: draft.aspect || 0.75 }]}
-                onLayout={handleCropImgLayout}
-              >
-                <Image
-                  source={{ uri: draft.rawUri }}
-                  style={styles.cropImg}
-                  resizeMode="stretch"
-                />
-                <QuadOverlay
-                  corners={draft.corners}
-                  width={cropImgLayout.width}
-                  height={cropImgLayout.height}
-                  color={colors.primary}
-                  strokeWidth={2.5}
-                />
-                {cropImgLayout.width > 0 &&
-                  draft.corners.map((pt, idx) => (
-                    <CornerHandle
-                      key={idx}
-                      point={pt}
-                      boxWidth={cropImgLayout.width}
-                      boxHeight={cropImgLayout.height}
-                      onMove={(next) => updateDraftCorner(idx, next)}
-                    />
-                  ))}
-              </View>
+            <View style={styles.cropArea}>
+              <CropEditor
+                imageUri={draft.rawUri}
+                aspect={draft.aspect}
+                corners={draft.corners}
+                onChange={(c) => setDraft((prev) => (prev ? { ...prev, corners: c } : prev))}
+              />
+              {draft.rotation !== 0 && (
+                <View style={styles.rotationBadge} pointerEvents="none">
+                  <Ionicons name="refresh" size={12} color="#FFFFFF" />
+                  <Text style={styles.rotationBadgeText}>Rotated {draft.rotation}°</Text>
+                </View>
+              )}
             </View>
 
-            {/* CamScanner Crop Toolbar */}
             <View style={styles.camToolbar}>
-              <TouchableOpacity
-                style={styles.toolItem}
-                onPress={() => {
-                  if (editingBatchId) {
-                    setEditingBatchId(null);
-                    setDraft(null);
-                    setView('batch_review');
-                  } else {
-                    setDraft(null);
-                    setView('camera');
-                  }
-                }}
-              >
-                <Ionicons name="refresh" size={20} color="#E5E7EB" />
-                <Text style={styles.toolLabel}>
-                  {editingBatchId ? 'Back' : 'Retake'}
-                </Text>
+              <TouchableOpacity style={styles.toolItem} onPress={leaveCrop}>
+                <Ionicons name={editingBatchId ? 'arrow-undo-outline' : 'camera-reverse-outline'} size={20} color="#E5E7EB" />
+                <Text style={styles.toolLabel}>{editingBatchId ? 'Back' : 'Retake'}</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
                 style={styles.toolItem}
-                onPress={() =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, rotation: (prev.rotation + 270) % 360 } : prev
-                  )
-                }
+                onPress={() => setDraft((p) => (p ? { ...p, rotation: (p.rotation + 270) % 360 } : p))}
               >
                 <Ionicons name="return-up-back" size={20} color="#E5E7EB" />
                 <Text style={styles.toolLabel}>Left</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
                 style={styles.toolItem}
-                onPress={() =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, rotation: (prev.rotation + 90) % 360 } : prev
-                  )
-                }
+                onPress={() => setDraft((p) => (p ? { ...p, rotation: (p.rotation + 90) % 360 } : p))}
               >
                 <Ionicons name="return-up-forward" size={20} color="#E5E7EB" />
                 <Text style={styles.toolLabel}>Right</Text>
               </TouchableOpacity>
-
               <TouchableOpacity style={styles.toolItem} onPress={handleToggleAllOrAuto}>
-                <Ionicons
-                  name={isFullSelected ? 'contract-outline' : 'expand-outline'}
-                  size={20}
-                  color="#E5E7EB"
-                />
-                <Text style={styles.toolLabel}>{isFullSelected ? 'Auto' : 'All'}</Text>
+                <Ionicons name={fullFrameSelected ? 'scan-outline' : 'expand-outline'} size={20} color="#E5E7EB" />
+                <Text style={styles.toolLabel}>{fullFrameSelected ? 'Detect' : 'Full'}</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
-                style={styles.nextArrowBtn}
+                style={[styles.nextArrowBtn, !isValidQuad(draft.corners, draft.aspect) && { opacity: 0.45 }]}
                 onPress={handleProceedToFilter}
                 disabled={processing}
+                accessibilityLabel="Continue to enhance"
               >
                 {processing ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
@@ -1227,24 +1142,22 @@ export function DocumentScannerModal({
           </View>
         )}
 
-        {/* ===================== 3. CAMSCANNER FILTER & ENHANCE ===================== */}
+        {/* ===================== 3. ENHANCE ===================== */}
         {view === 'filter_edit' && draft && (
           <View style={styles.reviewRoot}>
             <View style={styles.reviewHeader}>
-              <TouchableOpacity
-                style={styles.topIconBtn}
-                onPress={() => setView('crop_edit')}
-              >
+              <TouchableOpacity style={styles.topIconBtn} onPress={() => setView('crop_edit')} accessibilityLabel="Back to crop">
                 <Ionicons name="crop-outline" size={20} color="#FFFFFF" />
               </TouchableOpacity>
               <View style={styles.reviewHeaderCenter}>
-                <Text style={styles.reviewTitle}>Enhance Scan</Text>
-                <Text style={styles.reviewSub}>Choose CamScanner filter</Text>
+                <Text style={styles.reviewTitle}>Enhance</Text>
+                <Text style={styles.reviewSub}>Pick a filter or fine-tune the page</Text>
               </View>
               <TouchableOpacity
                 style={styles.topIconBtn}
                 onPress={handleRotateInFilter}
                 disabled={processing}
+                accessibilityLabel="Rotate page"
               >
                 <Ionicons name="refresh-outline" size={20} color="#FFFFFF" />
               </TouchableOpacity>
@@ -1264,64 +1177,96 @@ export function DocumentScannerModal({
               )}
             </View>
 
-            {/* Horizontal CamScanner Filter Strip */}
             <View style={styles.filterDeck}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.filterStrip}
-              >
-                {FILTERS.map((f) => {
-                  const active = draft.filter === f.key;
-                  return (
-                    <TouchableOpacity
-                      key={f.key}
-                      style={[styles.filterChip, active && styles.filterChipActive]}
-                      onPress={() => handleSelectFilter(f.key)}
-                      disabled={processing}
-                      activeOpacity={0.8}
-                    >
-                      <Ionicons
-                        name={f.icon}
-                        size={18}
-                        color={active ? '#FFFFFF' : '#9CA3AF'}
-                      />
-                      <Text
-                        style={[
-                          styles.filterChipText,
-                          active && styles.filterChipTextActive,
-                        ]}
+              <View style={styles.editTabs}>
+                {(['filters', 'adjust'] as const).map((t) => (
+                  <TouchableOpacity
+                    key={t}
+                    style={[styles.editTab, editTab === t && styles.editTabActive]}
+                    onPress={() => setEditTab(t)}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: editTab === t }}
+                  >
+                    <Text style={[styles.editTabText, editTab === t && styles.editTabTextActive]}>
+                      {t === 'filters' ? 'Filters' : 'Adjust'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {editTab === 'filters' ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterStrip}>
+                  {FILTER_OPTIONS.map((f) => {
+                    const active = draft.filter === f.key;
+                    return (
+                      <TouchableOpacity
+                        key={f.key}
+                        style={[styles.filterChip, active && styles.filterChipActive]}
+                        onPress={() => handleSelectFilter(f.key)}
+                        disabled={processing}
                       >
-                        {f.label}
-                      </Text>
+                        <Ionicons name={f.icon} size={18} color={active ? '#FFFFFF' : '#9CA3AF'} />
+                        <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>{f.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              ) : (
+                <View style={styles.adjustPanel}>
+                  <AdjustSlider
+                    label="Brightness"
+                    value={draft.adjust.brightness}
+                    min={-100}
+                    max={100}
+                    disabled={processing}
+                    onChange={(v) => handleAdjustLive('brightness', v)}
+                    onComplete={(v) => handleAdjustDone('brightness', v)}
+                  />
+                  <AdjustSlider
+                    label="Contrast"
+                    value={draft.adjust.contrast}
+                    min={-100}
+                    max={100}
+                    disabled={processing}
+                    onChange={(v) => handleAdjustLive('contrast', v)}
+                    onComplete={(v) => handleAdjustDone('contrast', v)}
+                  />
+                  <AdjustSlider
+                    label="Sharpness"
+                    value={draft.adjust.sharpness}
+                    min={0}
+                    max={100}
+                    disabled={processing}
+                    onChange={(v) => handleAdjustLive('sharpness', v)}
+                    onComplete={(v) => handleAdjustDone('sharpness', v)}
+                  />
+                  {hasAdjustments(draft.adjust) && (
+                    <TouchableOpacity
+                      style={styles.resetAdjustBtn}
+                      onPress={() => applyLook(draft.filter, DEFAULT_ADJUSTMENTS)}
+                      disabled={processing}
+                    >
+                      <Ionicons name="refresh" size={14} color="#D1D5DB" />
+                      <Text style={styles.resetAdjustText}>Reset adjustments</Text>
                     </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
+                  )}
+                </View>
+              )}
+
+              {!editingBatchId && nameField}
 
               <View style={styles.filterActionsRow}>
-                <TouchableOpacity
-                  style={styles.retakeBtn}
-                  onPress={() => setView('crop_edit')}
-                  disabled={saving || processing}
-                >
+                <TouchableOpacity style={styles.retakeBtn} onPress={() => setView('crop_edit')} disabled={saving || processing}>
                   <Ionicons name="crop" size={17} color="#FFFFFF" />
-                  <Text style={styles.retakeBtnText}>Re-Crop</Text>
+                  <Text style={styles.retakeBtnText}>Re-crop</Text>
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.savePdfBtn}
-                  onPress={handleConfirmFilteredPage}
-                  disabled={saving || processing}
-                >
+                <TouchableOpacity style={styles.savePdfBtn} onPress={handleConfirmFilteredPage} disabled={saving || processing}>
                   {saving ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
                     <>
                       <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
-                      <Text style={styles.savePdfBtnText}>
-                        {editingBatchId ? 'Update Page' : 'Save PDF'}
-                      </Text>
+                      <Text style={styles.savePdfBtnText}>{editingBatchId ? 'Update page' : 'Save PDF'}</Text>
                     </>
                   )}
                 </TouchableOpacity>
@@ -1336,17 +1281,21 @@ export function DocumentScannerModal({
             <View style={styles.reviewHeader}>
               <TouchableOpacity
                 style={styles.topIconBtn}
-                onPress={() => setView('camera')}
+                onPress={() => {
+                  resetLive();
+                  setView('camera');
+                }}
+                accessibilityLabel="Back to camera"
               >
                 <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
               </TouchableOpacity>
               <View style={styles.reviewHeaderCenter}>
                 <Text style={styles.reviewTitle}>
-                  Batch Scan ({pages.length} {pages.length === 1 ? 'page' : 'pages'})
+                  {pages.length} {pages.length === 1 ? 'page' : 'pages'}
                 </Text>
-                <Text style={styles.reviewSub}>Tap any page to crop or change filter</Text>
+                <Text style={styles.reviewSub}>Tap a page to crop or enhance it</Text>
               </View>
-              <TouchableOpacity style={styles.topIconBtn} onPress={resetAndClose}>
+              <TouchableOpacity style={styles.topIconBtn} onPress={resetAndClose} accessibilityLabel="Close scanner">
                 <Ionicons name="close" size={22} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
@@ -1357,61 +1306,121 @@ export function DocumentScannerModal({
               numColumns={2}
               contentContainerStyle={styles.batchGrid}
               columnWrapperStyle={styles.batchGridRow}
+              ListHeaderComponent={
+                <View style={styles.batchHeaderBlock}>
+                  <Text style={styles.batchSectionLabel}>Filter for all pages</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterStripTight}>
+                    {FILTER_OPTIONS.map((f) => {
+                      const active = sharedFilter === f.key;
+                      return (
+                        <TouchableOpacity
+                          key={f.key}
+                          style={[styles.filterChip, active && styles.filterChipActive]}
+                          onPress={() => applyFilterToAll(f.key)}
+                          disabled={Boolean(busyLabel)}
+                        >
+                          <Ionicons name={f.icon} size={16} color={active ? '#FFFFFF' : '#9CA3AF'} />
+                          <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>{f.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              }
               renderItem={({ item, index }) => (
-                <TouchableOpacity
-                  style={styles.gridCard}
-                  onPress={() => handleOpenBatchPageEditor(item)}
-                  activeOpacity={0.85}
-                >
-                  <Image source={{ uri: item.uri }} style={styles.gridImg} />
-                  <View style={styles.gridPageBadge}>
-                    <Text style={styles.gridPageBadgeText}>Page {index + 1}</Text>
-                  </View>
-                  <View style={styles.gridEditBadge}>
-                    <Ionicons name="crop" size={12} color="#FFFFFF" />
-                  </View>
+                <View style={styles.gridCell}>
                   <TouchableOpacity
-                    style={styles.gridRemoveBtn}
-                    onPress={() => handleRemovePage(item.id)}
+                    style={styles.gridCard}
+                    onPress={() => openBatchPageEditor(item)}
+                    activeOpacity={0.85}
+                    accessibilityLabel={`Edit page ${index + 1}`}
                   >
-                    <Ionicons name="trash-outline" size={15} color="#FFFFFF" />
+                    <Image source={{ uri: item.uri }} style={styles.gridImg} resizeMode="contain" />
+                    <View style={styles.gridPageBadge}>
+                      <Text style={styles.gridPageBadgeText}>{index + 1}</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.gridRemoveBtn}
+                      onPress={() => removePage(item.id)}
+                      hitSlop={6}
+                      accessibilityLabel={`Delete page ${index + 1}`}
+                    >
+                      <Ionicons name="trash-outline" size={15} color="#FFFFFF" />
+                    </TouchableOpacity>
                   </TouchableOpacity>
-                </TouchableOpacity>
+                  <View style={styles.gridActions}>
+                    <TouchableOpacity
+                      style={[styles.gridActionBtn, index === 0 && styles.gridActionDisabled]}
+                      onPress={() => movePage(item.id, -1)}
+                      disabled={index === 0}
+                      accessibilityLabel={`Move page ${index + 1} earlier`}
+                    >
+                      <Ionicons name="chevron-back" size={16} color="#FFFFFF" />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.gridActionBtn}
+                      onPress={() => duplicatePage(item.id)}
+                      accessibilityLabel={`Duplicate page ${index + 1}`}
+                    >
+                      <Ionicons name="copy-outline" size={15} color="#FFFFFF" />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.gridActionBtn}
+                      onPress={() => openBatchPageEditor(item)}
+                      accessibilityLabel={`Crop page ${index + 1}`}
+                    >
+                      <Ionicons name="crop" size={15} color="#FFFFFF" />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.gridActionBtn, index === pages.length - 1 && styles.gridActionDisabled]}
+                      onPress={() => movePage(item.id, 1)}
+                      disabled={index === pages.length - 1}
+                      accessibilityLabel={`Move page ${index + 1} later`}
+                    >
+                      <Ionicons name="chevron-forward" size={16} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
               )}
             />
 
-            <View style={styles.reviewFooter}>
-              <TouchableOpacity
-                style={styles.retakeBtn}
-                onPress={() => setView('camera')}
-                disabled={saving}
-              >
-                <Ionicons name="camera-outline" size={18} color="#FFFFFF" />
-                <Text style={styles.retakeBtnText}>Add More</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.savePdfBtn, pages.length === 0 && { opacity: 0.5 }]}
-                onPress={() =>
-                  savePagesAsPdf(
-                    pages.map((p) => p.uri),
-                    true
-                  )
-                }
-                disabled={saving || pages.length === 0}
-              >
-                {saving ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <>
-                    <Ionicons name="document-text-outline" size={18} color="#FFFFFF" />
-                    <Text style={styles.savePdfBtnText}>
-                      Save PDF ({pages.length})
-                    </Text>
-                  </>
-                )}
-              </TouchableOpacity>
+            <View style={styles.reviewFooterWrap}>
+              {nameField}
+              <View style={styles.reviewFooter}>
+                <TouchableOpacity
+                  style={styles.retakeBtn}
+                  onPress={() => {
+                    resetLive();
+                    setView('camera');
+                  }}
+                  disabled={saving}
+                >
+                  <Ionicons name="camera-outline" size={18} color="#FFFFFF" />
+                  <Text style={styles.retakeBtnText}>Add more</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.savePdfBtn, pages.length === 0 && { opacity: 0.5 }]}
+                  onPress={() => savePagesAsPdf(pages.map((p) => p.uri), pages[0]?.outAspect)}
+                  disabled={saving || pages.length === 0 || Boolean(busyLabel)}
+                >
+                  {saving ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="document-text-outline" size={18} color="#FFFFFF" />
+                      <Text style={styles.savePdfBtnText}>Save PDF ({pages.length})</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
             </View>
+          </View>
+        )}
+
+        {(busyLabel || saving) && (
+          <View style={styles.savingOverlay}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            <Text style={styles.savingText}>{busyLabel ?? 'Creating PDF...'}</Text>
           </View>
         )}
       </SafeAreaView>
@@ -1443,12 +1452,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#000000',
   },
-  cameraStage: {
-    flex: 1,
-  },
-  cameraPreview: {
-    flex: 1,
-  },
   overlayLayer: {
     position: 'absolute',
     top: 0,
@@ -1457,8 +1460,8 @@ const styles = StyleSheet.create({
     bottom: 0,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingBottom: 155,
-    paddingTop: 72,
+    paddingBottom: 170,
+    paddingTop: 96,
     paddingHorizontal: 24,
   },
   frameBox: {
@@ -1474,35 +1477,20 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 30,
     height: 30,
-    borderColor: colors.primary,
+    borderColor: '#FFFFFF',
   },
-  cornerTL: {
-    top: -2,
-    left: -2,
-    borderTopWidth: 4,
-    borderLeftWidth: 4,
-    borderTopLeftRadius: 6,
-  },
-  cornerTR: {
-    top: -2,
-    right: -2,
-    borderTopWidth: 4,
-    borderRightWidth: 4,
-    borderTopRightRadius: 6,
-  },
-  cornerBL: {
-    bottom: -2,
-    left: -2,
-    borderBottomWidth: 4,
-    borderLeftWidth: 4,
-    borderBottomLeftRadius: 6,
-  },
-  cornerBR: {
-    bottom: -2,
-    right: -2,
-    borderBottomWidth: 4,
-    borderRightWidth: 4,
-    borderBottomRightRadius: 6,
+  cornerTL: { top: -2, left: -2, borderTopWidth: 4, borderLeftWidth: 4, borderTopLeftRadius: 6 },
+  cornerTR: { top: -2, right: -2, borderTopWidth: 4, borderRightWidth: 4, borderTopRightRadius: 6 },
+  cornerBL: { bottom: -2, left: -2, borderBottomWidth: 4, borderLeftWidth: 4, borderBottomLeftRadius: 6 },
+  cornerBR: { bottom: -2, right: -2, borderBottomWidth: 4, borderRightWidth: 4, borderBottomRightRadius: 6 },
+  liveCorner: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: colors.primary,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
   },
   shutterFlash: {
     position: 'absolute',
@@ -1529,43 +1517,41 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  topIconBtnActive: {
-    backgroundColor: colors.primary,
+  hintWrap: {
+    position: 'absolute',
+    top: 62,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    gap: 6,
   },
   topHintPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
     borderRadius: radii.full,
     backgroundColor: 'rgba(0,0,0,0.58)',
   },
-  topHintPillDetected: {
+  topHintPillActive: {
     backgroundColor: colors.primary,
   },
   topHintText: {
     color: '#FFFFFF',
     fontSize: 12,
-    fontWeight: '600',
-  },
-  topRightRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  autoEdgeBtn: {
-    paddingHorizontal: 10,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  autoEdgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
     fontWeight: '700',
+  },
+  stableTrack: {
+    width: 120,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+    overflow: 'hidden',
+  },
+  stableFill: {
+    height: 4,
+    backgroundColor: '#FFFFFF',
   },
   bottomDeck: {
     position: 'absolute',
@@ -1577,17 +1563,22 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     paddingHorizontal: 20,
   },
+  deckTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: 16,
+  },
   modeTabsRow: {
     flexDirection: 'row',
-    alignSelf: 'center',
     backgroundColor: 'rgba(255,255,255,0.12)',
     borderRadius: radii.full,
     padding: 3,
-    marginBottom: 18,
     gap: 4,
   },
   modeTab: {
-    paddingHorizontal: 22,
+    paddingHorizontal: 20,
     paddingVertical: 7,
     borderRadius: radii.full,
   },
@@ -1601,6 +1592,23 @@ const styles = StyleSheet.create({
   },
   modeTabTextActive: {
     color: '#FFFFFF',
+  },
+  autoCapturePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  autoCapturePillOn: {
+    backgroundColor: colors.primary,
+  },
+  autoCaptureText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   shutterRow: {
     flexDirection: 'row',
@@ -1759,7 +1767,9 @@ const styles = StyleSheet.create({
     borderBottomColor: 'rgba(255,255,255,0.08)',
   },
   reviewHeaderCenter: {
+    flex: 1,
     alignItems: 'center',
+    paddingHorizontal: 8,
   },
   reviewTitle: {
     color: '#FFFFFF',
@@ -1770,23 +1780,34 @@ const styles = StyleSheet.create({
     color: '#9CA3AF',
     fontSize: 11,
     marginTop: 1,
+    textAlign: 'center',
+  },
+  cropArea: {
+    flex: 1,
+    padding: 22,
+  },
+  rotationBadge: {
+    position: 'absolute',
+    bottom: 8,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+  },
+  rotationBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
   },
   reviewImageWrap: {
     flex: 1,
     padding: 18,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  cropBox: {
-    maxWidth: '100%',
-    maxHeight: '100%',
-    width: '100%',
-    overflow: 'visible',
-  },
-  cropImg: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 6,
   },
   filteredPreviewImg: {
     width: '100%',
@@ -1807,22 +1828,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '600',
-  },
-  dragHandleTouch: {
-    position: 'absolute',
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dragHandleDot: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: colors.primary,
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-    elevation: 4,
   },
   camToolbar: {
     flexDirection: 'row',
@@ -1858,13 +1863,41 @@ const styles = StyleSheet.create({
     backgroundColor: '#0B1220',
     borderTopWidth: 1,
     borderTopColor: 'rgba(255,255,255,0.08)',
-    paddingTop: 12,
+    paddingTop: 10,
     paddingBottom: 22,
+  },
+  editTabs: {
+    flexDirection: 'row',
+    alignSelf: 'center',
+    backgroundColor: '#1F2937',
+    borderRadius: radii.full,
+    padding: 3,
+    marginBottom: 10,
+  },
+  editTab: {
+    paddingHorizontal: 22,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+  },
+  editTabActive: {
+    backgroundColor: '#374151',
+  },
+  editTabText: {
+    color: '#9CA3AF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  editTabTextActive: {
+    color: '#FFFFFF',
   },
   filterStrip: {
     paddingHorizontal: 14,
     gap: 10,
-    paddingBottom: 14,
+    paddingBottom: 12,
+  },
+  filterStripTight: {
+    gap: 8,
+    paddingBottom: 4,
   },
   filterChip: {
     flexDirection: 'row',
@@ -1889,19 +1922,59 @@ const styles = StyleSheet.create({
   filterChipTextActive: {
     color: '#FFFFFF',
   },
+  adjustPanel: {
+    paddingBottom: 6,
+  },
+  resetAdjustBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'center',
+    gap: 5,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  resetAdjustText: {
+    color: '#D1D5DB',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    borderRadius: radii.md,
+    backgroundColor: '#1F2937',
+  },
+  nameInput: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 14,
+    paddingVertical: 10,
+  },
+  nameExt: {
+    color: '#6B7280',
+    fontSize: 13,
+    fontWeight: '600',
+  },
   filterActionsRow: {
     flexDirection: 'row',
     gap: 12,
     paddingHorizontal: 16,
   },
-  reviewFooter: {
-    flexDirection: 'row',
-    gap: 12,
-    padding: 16,
-    paddingBottom: 24,
+  reviewFooterWrap: {
+    paddingTop: 12,
     backgroundColor: '#0B1220',
     borderTopWidth: 1,
     borderTopColor: 'rgba(255,255,255,0.08)',
+  },
+  reviewFooter: {
+    flexDirection: 'row',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 24,
   },
   retakeBtn: {
     flex: 1,
@@ -1935,13 +2008,28 @@ const styles = StyleSheet.create({
   },
   batchGrid: {
     padding: spacing.lg,
-    gap: 12,
+    gap: 14,
   },
   batchGridRow: {
     gap: 12,
   },
-  gridCard: {
+  batchHeaderBlock: {
+    gap: 8,
+    marginBottom: 4,
+  },
+  batchSectionLabel: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  gridCell: {
     flex: 1,
+    maxWidth: '48.5%', // an odd last page keeps its column width instead of stretching
+    gap: 6,
+  },
+  gridCard: {
     aspectRatio: 0.72,
     borderRadius: radii.md,
     overflow: 'hidden',
@@ -1957,26 +2045,17 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 8,
     left: 8,
+    minWidth: 24,
+    alignItems: 'center',
     backgroundColor: 'rgba(0,0,0,0.72)',
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 6,
   },
   gridPageBadgeText: {
     color: '#FFFFFF',
     fontSize: 11,
-    fontWeight: '700',
-  },
-  gridEditBadge: {
-    position: 'absolute',
-    bottom: 8,
-    right: 8,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
+    fontWeight: '800',
   },
   gridRemoveBtn: {
     position: 'absolute',
@@ -1988,5 +2067,21 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(220,38,38,0.88)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  gridActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  gridActionBtn: {
+    flex: 1,
+    height: 32,
+    borderRadius: radii.sm,
+    backgroundColor: '#1F2937',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridActionDisabled: {
+    opacity: 0.35,
   },
 });

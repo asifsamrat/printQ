@@ -16,13 +16,22 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { zipSync } from 'fflate';
 import { DocumentViewerModal } from '../components/DocumentViewerModal';
 import { DocumentScannerModal } from '../components/DocumentScannerModal';
 import { PdfThumbnail } from '../components/PdfThumbnail';
-import { getLocalJobs } from '../utils/localJobs';
-import { deleteSavedFile, getSavedFiles, saveLocalFile } from '../utils/savedFiles';
+import { decodeBase64, encodeBase64, readUriAsBase64 } from '../utils/base64';
+import {
+  deleteSavedFile,
+  deleteSavedFiles,
+  getSavedFiles,
+  saveLocalFile,
+  SavedLocalFile,
+} from '../utils/savedFiles';
 import { colors, radii, spacing, typography } from '../theme/theme';
 import { RootStackParamList } from '../navigation/types';
 
@@ -30,17 +39,32 @@ type Props = NativeStackScreenProps<RootStackParamList, 'FilesTab'>;
 
 interface FileEntry {
   key: string;
-  savedId?: string;
-  jobId?: string;
-  uri?: string;
+  savedId: string;
+  uri: string;
   mimeType?: string;
+  previewUri?: string;
+  previewUris?: string[];
   name: string;
-  totalPages?: number;
   createdAt: string;
+}
+
+function toFileEntry(file: SavedLocalFile): FileEntry {
+  return {
+    key: `saved-${file.id}`,
+    savedId: file.id,
+    uri: file.uri,
+    mimeType: file.mimeType,
+    previewUri: file.previewUri,
+    previewUris: file.previewUris,
+    name: file.name,
+    createdAt: file.createdAt,
+  };
 }
 
 export function FilesScreen({ navigation }: Props) {
   const [files, setFiles] = useState<FileEntry[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -80,49 +104,31 @@ export function FilesScreen({ navigation }: Props) {
     uri: string;
     name: string;
     mimeType?: string;
+    previewUri?: string;
+    previewUris?: string[];
   } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const selectedFiles = files.filter((file) => selectedKeys.has(file.key));
+
+  const toggleSelection = (key: string) => {
+    setSelectionMode(true);
+    setSelectedKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const loadFiles = useCallback(async () => {
     try {
-      const entries: FileEntry[] = [];
-      const seenKeys = new Set<string>();
       const saved = await getSavedFiles();
-      saved.forEach((s) => {
-        entries.push({
-          key: `saved-${s.id}`,
-          savedId: s.id,
-          uri: s.uri,
-          mimeType: s.mimeType,
-          name: s.name,
-          createdAt: s.createdAt,
-        });
-        seenKeys.add(s.name.toLowerCase());
-      });
-
-      const localJobs = await getLocalJobs();
-      localJobs.forEach((job) => {
-        const names = job.file_names?.length
-          ? job.file_names
-          : job.file_name
-          ? [job.file_name]
-          : [];
-        names.forEach((name, idx) => {
-          if (seenKeys.has(name.toLowerCase())) return;
-          seenKeys.add(name.toLowerCase());
-          entries.push({
-            key: `job-${job.id}-${idx}`,
-            jobId: job.id,
-            name,
-            totalPages: job.total_pages,
-            createdAt: job.created_at,
-          });
-        });
-      });
-
+      const entries = saved.map(toFileEntry);
       setFiles(entries);
+      const availableKeys = new Set(entries.map((file) => file.key));
+      setSelectedKeys((previous) => new Set([...previous].filter((key) => availableKeys.has(key))));
     } catch {
-      // Keep current list
+      Alert.alert('Files unavailable', 'Could not load your saved files.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -146,23 +152,23 @@ export function FilesScreen({ navigation }: Props) {
     });
     if (!result.canceled && result.assets?.[0]) {
       const asset = result.assets[0];
-      const saved = await saveLocalFile({
-        uri: asset.uri,
-        name: asset.name,
-        mimeType: asset.mimeType,
-      });
-      setFiles((prev) => [
-        {
-          key: `saved-${saved.id}`,
-          savedId: saved.id,
+      try {
+        const saved = await saveLocalFile({
+          uri: asset.uri,
+          name: asset.name,
+          mimeType: asset.mimeType,
+        });
+        setFiles((prev) => [toFileEntry(saved), ...prev]);
+        setPreviewFile({
           uri: saved.uri,
-          mimeType: saved.mimeType,
           name: saved.name,
-          createdAt: saved.createdAt,
-        },
-        ...prev,
-      ]);
-      setPreviewFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+          mimeType: saved.mimeType,
+          previewUri: saved.previewUri,
+          previewUris: saved.previewUris,
+        });
+      } catch {
+        Alert.alert('Import failed', `Could not save "${asset.name}" to this device.`);
+      }
     }
   };
 
@@ -178,36 +184,39 @@ export function FilesScreen({ navigation }: Props) {
     });
     if (!result.canceled && result.assets?.[0]) {
       const asset = result.assets[0];
-      const saved = await saveLocalFile({
-        uri: asset.uri,
-        name: asset.fileName || `Image_${Date.now()}.jpg`,
-        mimeType: asset.mimeType || 'image/jpeg',
-      });
-      setFiles((prev) => [
-        {
-          key: `saved-${saved.id}`,
-          savedId: saved.id,
+      try {
+        const saved = await saveLocalFile({
+          uri: asset.uri,
+          name: asset.fileName || `Image_${Date.now()}.jpg`,
+          mimeType: asset.mimeType || 'image/jpeg',
+        });
+        setFiles((prev) => [toFileEntry(saved), ...prev]);
+        setPreviewFile({
           uri: saved.uri,
-          mimeType: saved.mimeType,
           name: saved.name,
-          createdAt: saved.createdAt,
-        },
-        ...prev,
-      ]);
-      setPreviewFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+          mimeType: saved.mimeType,
+          previewUri: saved.previewUri,
+          previewUris: saved.previewUris,
+        });
+      } catch {
+        Alert.alert('Import failed', 'Could not save the selected image to this device.');
+      }
     }
   };
 
   const handleDeleteLocal = (entry: FileEntry) => {
-    if (!entry.savedId) return;
     Alert.alert('Delete Local File', `Remove "${entry.name}" from this device?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await deleteSavedFile(entry.savedId!);
-          setFiles((prev) => prev.filter((f) => f.key !== entry.key));
+          try {
+            await deleteSavedFile(entry.savedId);
+            setFiles((prev) => prev.filter((f) => f.key !== entry.key));
+          } catch {
+            Alert.alert('Delete failed', `Could not delete "${entry.name}".`);
+          }
         },
       },
     ]);
@@ -220,6 +229,102 @@ export function FilesScreen({ navigation }: Props) {
       const tb = new Date(b.createdAt).getTime();
       return sortOrder === 'newest' ? tb - ta : ta - tb;
     });
+
+  const toggleFilteredSelection = () => {
+    const allSelected =
+      filtered.length > 0 && filtered.every((file) => selectedKeys.has(file.key));
+    setSelectedKeys((previous) => {
+      const next = new Set(previous);
+      filtered.forEach((file) => {
+        if (allSelected) next.delete(file.key);
+        else next.add(file.key);
+      });
+      return next;
+    });
+  };
+
+  const handleShareSelected = async () => {
+    if (selectedFiles.length === 0) return;
+    try {
+      if (!(await Sharing.isAvailableAsync())) {
+        Alert.alert('Sharing unavailable', 'Sharing is not available on this device.');
+        return;
+      }
+
+      const archiveEntries: Record<string, Uint8Array> = {};
+      const usedNames = new Set<string>();
+      for (const [index, file] of selectedFiles.entries()) {
+        // Handles both file:// and content:// URIs (imports that could not be copied locally).
+        const base64 = await readUriAsBase64(file.uri);
+        const safeName = file.name.replace(/[\\/:*?"<>|]/g, '_') || `file-${index + 1}`;
+        const dot = safeName.lastIndexOf('.');
+        const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
+        const extension = dot > 0 ? safeName.slice(dot) : '';
+        let archiveName = safeName;
+        let suffix = 2;
+        while (usedNames.has(archiveName.toLowerCase())) {
+          archiveName = `${stem} (${suffix})${extension}`;
+          suffix += 1;
+        }
+        usedNames.add(archiveName.toLowerCase());
+        archiveEntries[archiveName] = decodeBase64(base64);
+      }
+
+      const directory = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+      if (!directory) throw new Error('App storage is unavailable.');
+      const archiveUri = `${directory}PrintQ-files-${Date.now()}.zip`;
+      await FileSystem.writeAsStringAsync(
+        archiveUri,
+        encodeBase64(zipSync(archiveEntries)),
+        { encoding: FileSystem.EncodingType.Base64 }
+      );
+      await Sharing.shareAsync(archiveUri, {
+        dialogTitle: `Share ${selectedFiles.length} files`,
+        mimeType: 'application/zip',
+        UTI: 'public.zip-archive',
+      });
+    } catch (error) {
+      Alert.alert(
+        'Share failed',
+        error instanceof Error ? error.message : 'Could not prepare the selected files.'
+      );
+    }
+  };
+
+  const handleDeleteSelected = () => {
+    Alert.alert(
+      'Delete selected files',
+      `Remove ${selectedFiles.length} selected files from this device?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const remaining = await deleteSavedFiles(
+                selectedFiles.map((file) => file.savedId)
+              );
+              setFiles(remaining.map(toFileEntry));
+              setSelectedKeys(new Set());
+              setSelectionMode(false);
+            } catch {
+              Alert.alert('Delete failed', 'Could not delete the selected files.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handlePrintSelected = () => {
+    if (selectedFiles.length === 0) return;
+    navigation.navigate('StationsTab', {
+      files: selectedFiles.map(({ uri, name, mimeType }) => ({ uri, name, mimeType })),
+    });
+    setSelectedKeys(new Set());
+    setSelectionMode(false);
+  };
 
   return (
     <View style={styles.container}>
@@ -246,17 +351,103 @@ export function FilesScreen({ navigation }: Props) {
         </TouchableOpacity>
       </View>
 
-      <View style={styles.listHeaderRow}>
-        <Text style={styles.listHeaderTitle}>Files ({filtered.length})</Text>
-        <TouchableOpacity
-          onPress={() => setSortMenuOpen(true)}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel="Sort files"
-        >
-          <Ionicons name="swap-vertical-outline" size={20} color={colors.textSecondary} />
-        </TouchableOpacity>
-      </View>
+      {selectionMode ? (
+        <View style={styles.selectionToolbar}>
+          <View style={styles.selectionHeader}>
+            <Text style={styles.listHeaderTitle}>{selectedKeys.size} selected</Text>
+            <TouchableOpacity
+              style={styles.textAction}
+              onPress={toggleFilteredSelection}
+              accessibilityRole="button"
+              accessibilityLabel="Select or deselect all filtered files"
+            >
+              <Text style={styles.textActionLabel}>
+                {filtered.length > 0 && filtered.every((file) => selectedKeys.has(file.key))
+                  ? 'Deselect all'
+                  : 'Select all'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.textAction}
+              onPress={() => {
+                setSelectedKeys(new Set());
+                setSelectionMode(false);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Exit file selection"
+            >
+              <Text style={styles.textActionLabel}>Done</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.selectionActions}>
+            <TouchableOpacity
+              style={[
+                styles.actionButton,
+                selectedFiles.length === 0 && styles.actionDisabled,
+              ]}
+              onPress={handleShareSelected}
+              disabled={selectedFiles.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Share selected files as a ZIP archive"
+            >
+              <Ionicons name="share-social-outline" size={19} color={colors.primary} />
+              <Text style={styles.actionLabel}>Share</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.actionButton,
+                selectedFiles.length === 0 && styles.actionDisabled,
+              ]}
+              onPress={handlePrintSelected}
+              disabled={selectedFiles.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Print selected files"
+            >
+              <Ionicons name="print-outline" size={19} color={colors.primary} />
+              <Text style={styles.actionLabel}>Print</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.actionButton,
+                selectedFiles.length === 0 && styles.actionDisabled,
+              ]}
+              onPress={handleDeleteSelected}
+              disabled={selectedFiles.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Delete selected files"
+            >
+              <Ionicons name="trash-outline" size={19} color={colors.danger} />
+              <Text style={[styles.actionLabel, { color: colors.danger }]}>Delete</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <View style={styles.listHeaderRow}>
+          <Text style={styles.listHeaderTitle}>Files ({filtered.length})</Text>
+          <View style={styles.listHeaderActions}>
+            <TouchableOpacity
+              style={styles.headerAction}
+              onPress={() => {
+                setSelectionMode(true);
+                setSelectedKeys(new Set());
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Select multiple files"
+            >
+              <Ionicons name="checkbox-outline" size={18} color={colors.primary} />
+              <Text style={styles.textActionLabel}>Select</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.headerAction}
+              onPress={() => setSortMenuOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Sort files"
+            >
+              <Ionicons name="swap-vertical-outline" size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {loading ? (
         <View style={styles.center}>
@@ -283,6 +474,7 @@ export function FilesScreen({ navigation }: Props) {
             const isPdf = item.mimeType?.includes('pdf') || lower.endsWith('.pdf');
             const isImage =
               item.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(lower);
+            const isSelected = selectedKeys.has(item.key);
             const hasExt = /\.[a-zA-Z0-9]{2,5}$/.test(item.name);
             const inferredExt = isPdf ? '.pdf' : isImage ? '.jpg' : '';
             const displayName = !hasExt && inferredExt ? `${item.name}${inferredExt}` : item.name;
@@ -296,20 +488,32 @@ export function FilesScreen({ navigation }: Props) {
 
             return (
               <TouchableOpacity
-                style={styles.fileRow}
+                style={[styles.fileRow, isSelected && styles.fileRowSelected]}
                 onPress={() => {
-                  if (item.uri) {
-                    setPreviewFile({ uri: item.uri, name: item.name, mimeType: item.mimeType });
-                  } else if (item.jobId) {
-                    navigation.navigate('MyJobsTab');
-                  }
+                  if (selectionMode) toggleSelection(item.key);
+                  else
+                    setPreviewFile({
+                      uri: item.uri,
+                      name: item.name,
+                      mimeType: item.mimeType,
+                      previewUri: item.previewUri,
+                      previewUris: item.previewUris,
+                    });
                 }}
+                onLongPress={() => toggleSelection(item.key)}
                 activeOpacity={0.7}
+                accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+                accessibilityState={{ selected: isSelected }}
+                accessibilityLabel={
+                  selectionMode
+                    ? `${isSelected ? 'Selected' : 'Not selected'} ${displayName}`
+                    : `Open ${displayName}`
+                }
               >
                 <View style={styles.thumbBox}>
-                  {isImage && item.uri ? (
+                  {isImage ? (
                     <Image source={{ uri: item.uri }} style={styles.thumbImage} />
-                  ) : isPdf && item.uri ? (
+                  ) : isPdf ? (
                     <PdfThumbnail
                       uri={item.uri}
                       onPageCount={(count) =>
@@ -336,12 +540,20 @@ export function FilesScreen({ navigation }: Props) {
                     <Text style={styles.metaSep}>|</Text>
                     <Ionicons name="copy-outline" size={12} color={colors.textMuted} />
                     <Text style={styles.fileDate}>
-                      {pageCounts[item.key] ?? item.totalPages ?? 1}
+                      {pageCounts[item.key] ?? 1}
                     </Text>
                   </View>
                 </View>
 
-                {item.savedId && (
+                {selectionMode ? (
+                  <View style={styles.selectionIndicator}>
+                    <Ionicons
+                      name={isSelected ? 'checkbox' : 'square-outline'}
+                      size={22}
+                      color={isSelected ? colors.primary : colors.textMuted}
+                    />
+                  </View>
+                ) : (
                   <TouchableOpacity
                     onPress={() => handleDeleteLocal(item)}
                     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -366,9 +578,16 @@ export function FilesScreen({ navigation }: Props) {
       <DocumentViewerModal
         file={previewFile}
         onClose={() => setPreviewFile(null)}
+        onConversionSaved={(saved) => setFiles((prev) => [toFileEntry(saved), ...prev])}
+        onRename={() => void loadFiles()}
         onPrint={() => {
+          // Carry the previewed file over so it is attached once a station is chosen.
+          const file = previewFile;
           setPreviewFile(null);
-          navigation.navigate('StationsTab');
+          navigation.navigate(
+            'StationsTab',
+            file ? { files: [{ uri: file.uri, name: file.name, mimeType: file.mimeType }] } : undefined
+          );
         }}
       />
 
@@ -376,18 +595,14 @@ export function FilesScreen({ navigation }: Props) {
         visible={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onScanned={(saved) => {
-          setFiles((prev) => [
-            {
-              key: `saved-${saved.id}`,
-              savedId: saved.id,
-              uri: saved.uri,
-              mimeType: saved.mimeType,
-              name: saved.name,
-              createdAt: saved.createdAt,
-            },
-            ...prev,
-          ]);
-          setPreviewFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+          setFiles((prev) => [toFileEntry(saved), ...prev]);
+          setPreviewFile({
+            uri: saved.uri,
+            name: saved.name,
+            mimeType: saved.mimeType,
+            previewUri: saved.previewUri,
+            previewUris: saved.previewUris,
+          });
         }}
       />
 
@@ -469,10 +684,68 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     marginBottom: spacing.xs,
   },
+  listHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  headerAction: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.xs,
+  },
   listHeaderTitle: {
     fontSize: 14,
     fontWeight: '700',
     color: colors.textSecondary,
+  },
+  selectionToolbar: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    marginBottom: spacing.xs,
+  },
+  selectionHeader: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  textAction: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xs,
+  },
+  textActionLabel: {
+    color: colors.primary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  selectionActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  actionButton: {
+    flex: 1,
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+  },
+  actionDisabled: {
+    opacity: 0.45,
+  },
+  actionLabel: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '600',
   },
   sortBackdrop: {
     flex: 1,
@@ -532,6 +805,17 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     marginBottom: spacing.xs + 2,
     gap: spacing.md,
+  },
+  fileRowSelected: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primaryLight,
+  },
+  selectionIndicator: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
   },
   thumbBox: {
     width: 50,

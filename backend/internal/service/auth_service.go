@@ -56,8 +56,20 @@ func (s *AuthService) Register(
 	ctx context.Context,
 	req model.RegisterRequest,
 ) (*model.AuthResponse, error) {
-	if req.Email == "" && req.Phone == "" {
+	if strings.TrimSpace(req.Email) == "" && strings.TrimSpace(req.Phone) == "" {
 		return nil, errors.New("email or phone is required")
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		return nil, errors.New("name is required")
+	}
+
+	// Emails are matched case-insensitively at login, so reject duplicates that differ only by case.
+	if trimmed := strings.TrimSpace(req.Email); trimmed != "" {
+		if _, err := s.userRepo.FindByEmail(ctx, trimmed); err == nil {
+			return nil, repository.ErrUserAlreadyExists
+		} else if !errors.Is(err, repository.ErrUserNotFound) {
+			return nil, err
+		}
 	}
 
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -67,7 +79,7 @@ func (s *AuthService) Register(
 
 	var email *string
 	if strings.TrimSpace(req.Email) != "" {
-		val := strings.TrimSpace(req.Email)
+		val := strings.ToLower(strings.TrimSpace(req.Email))
 		email = &val
 	}
 

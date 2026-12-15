@@ -30,7 +30,7 @@ import {
   completePrintingJob,
   markCustomerAbsent,
   removeWaitingEntry,
-  deletePrintJob,
+  cancelPrintJob,
   type StationSummaryResponse,
 } from "../../api/operatorApi";
 import type { OperatorStation, WaitingListEntry } from "../../types/operator";
@@ -163,111 +163,31 @@ export default function OperatorDashboardPage() {
     }
   };
 
+  // Print only sends one file to the printer. A customer can have several files, so the
+  // right-side panel keeps the whole job's billing and the customer is recorded only on "Done".
   const handlePrintJob = async (job: PrintJob, fileId?: string) => {
     if (!station) return;
-    const matched = job.files?.find((f) => f.id === fileId) || job.files?.[0];
-    const fileName =
-      matched?.original_filename || job.file_names?.[0] || job.file_name || "Document";
     const fileUrl = getJobFileUrl(resolveFileId(job.files, job.id, fileId));
-    const fallbackPages = job.total_pages && job.total_pages > 0 ? job.total_pages : 1;
-    const pages = await detectPdfPageCount(fileUrl, fileName, fallbackPages);
-    const copies = Math.max(1, job.copies || 1);
-    const isColor = job.color_mode === "COLOR";
-    const colorPages = isColor ? pages * copies : 0;
-    const bwPages = isColor ? 0 : pages * copies;
-    const estimatedPrice =
-      colorPages * (station.color_price_per_page ?? 0) +
-      bwPages * (station.bw_price_per_page ?? 0);
-
-    const cfg: ActivePrintConfig = {
-      jobId: job.id,
-      fileId: matched?.id || fileId,
-      fileName,
-      fileUrl,
-      customerName: job.user_name || "Guest Customer",
-      customerEmail: job.user_email || undefined,
-      serialNumber: job.serial_number ?? undefined,
-      copies,
-      colorPages: isColor ? pages : 0,
-      bwPages: isColor ? 0 : pages,
-    };
-    setLivePrintConfig(cfg);
-    setRecentCustomers((prev) => [
-      {
-        id: `${job.id}-${matched?.id || "file"}`,
-        serialNumber: job.serial_number ?? undefined,
-        customerName: job.user_name || "Guest Customer",
-        customerEmail: job.user_email || undefined,
-        fileName,
-        bwPages,
-        colorPages,
-        estimatedPrice,
-        completedAt: new Date().toISOString(),
-      },
-      ...prev.filter((r) => r.id !== `${job.id}-${matched?.id || "file"}`),
-    ].slice(0, 10));
-
     try {
       setError("");
       await startPrintingJob(job.id);
       await loadStationData(station.id);
       await printDocumentDirectly(fileUrl);
     } catch (err: any) {
-      setError(err?.message || "Failed to start printing.");
+      setError(err?.response?.data?.error || err?.message || "Failed to start printing.");
     }
   };
 
   const handlePrintWaiting = async (entry: WaitingListEntry, fileId?: string) => {
     if (!station) return;
-    const matched = entry.files?.find((f) => f.id === fileId) || entry.files?.[0];
-    const fileName =
-      matched?.original_filename || entry.file_names?.[0] || entry.file_name || "Document";
     const fileUrl = getJobFileUrl(resolveFileId(entry.files, entry.print_job_id, fileId));
-    const pages = await detectPdfPageCount(fileUrl, fileName, 1);
-    const copies = Math.max(1, entry.copies || 1);
-    const isColor = entry.color_mode === "COLOR";
-    const colorPages = isColor ? pages * copies : 0;
-    const bwPages = isColor ? 0 : pages * copies;
-    const estimatedPrice =
-      colorPages * (station.color_price_per_page ?? 0) +
-      bwPages * (station.bw_price_per_page ?? 0);
-
-    const cfg: ActivePrintConfig = {
-      jobId: entry.print_job_id,
-      fileId: matched?.id || fileId,
-      fileName,
-      fileUrl,
-      customerName: entry.user_name || "Guest Customer",
-      customerEmail: entry.user_email || undefined,
-      serialNumber: entry.serial_number ?? entry.waiting_number,
-      copies,
-      colorPages: isColor ? pages : 0,
-      bwPages: isColor ? 0 : pages,
-      isWaiting: true,
-    };
-    setLivePrintConfig(cfg);
-    setRecentCustomers((prev) => [
-      {
-        id: `${entry.print_job_id}-${matched?.id || "file"}`,
-        serialNumber: entry.serial_number ?? entry.waiting_number,
-        customerName: entry.user_name || "Guest Customer",
-        customerEmail: entry.user_email || undefined,
-        fileName,
-        bwPages,
-        colorPages,
-        estimatedPrice,
-        completedAt: new Date().toISOString(),
-      },
-      ...prev.filter((r) => r.id !== `${entry.print_job_id}-${matched?.id || "file"}`),
-    ].slice(0, 10));
-
     try {
       setError("");
       await startPrintingJob(entry.print_job_id);
       await loadStationData(station.id);
       await printDocumentDirectly(fileUrl);
     } catch (err: any) {
-      setError(err?.message || "Failed to start printing waiting job.");
+      setError(err?.response?.data?.error || err?.message || "Failed to start printing waiting job.");
     }
   };
 
@@ -328,8 +248,9 @@ export default function OperatorDashboardPage() {
         });
         if (useLive) setLivePrintConfig(null);
       }
-      if (searchQuery.trim() && selectedCurrentJob?.id === jobId) {
-        setSearchQuery("");
+      if (selectedCurrentJob?.id === jobId) {
+        if (searchQuery.trim()) setSearchQuery("");
+        if (waitingSearchQuery.trim()) setWaitingSearchQuery("");
       }
       setEmergencyJobIds((prev) => prev.filter((id) => id !== jobId));
       await loadStationData(station.id);
@@ -365,55 +286,64 @@ export default function OperatorDashboardPage() {
     const target = clearTarget;
     setClearTarget(null);
     setError("");
-    try {
-      if (target === "queue") {
-        await Promise.all(queue.map((job) => deletePrintJob(job.id)));
-      } else {
-        await Promise.all(waitingList.map((entry) => removeWaitingEntry(entry.id)));
-      }
-      await loadStationData(station.id);
-    } catch (err: any) {
-      setError(err?.response?.data?.error || "Failed to clear all documents.");
+    // Clear only what the panel shows: the regular queue tab excludes urgent jobs.
+    const results =
+      target === "queue"
+        ? await Promise.allSettled(regularQueue.map((job) => cancelPrintJob(job.id)))
+        : await Promise.allSettled(waitingList.map((entry) => removeWaitingEntry(entry.id)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    if (failed > 0) {
+      setError(`${failed} document(s) could not be removed. Please try again.`);
     }
+    await loadStationData(station.id);
   };
 
   const selectedCurrentJob = useMemo(() => {
     if (activeTab === "waiting") {
+      // The first waiting customer, or the first search match, shows in the right panel.
       const q = waitingSearchQuery.trim().toLowerCase().replace(/^#/, "");
-      if (q) {
-        const qNum = q.replace(/^w-/, "");
-        const matched =
-          waitingList.find(
-            (entry) =>
-              String(entry.waiting_number ?? "") === qNum ||
-              String(entry.serial_number ?? "") === qNum
-          ) ||
-          waitingList.find((entry) => {
-            const waitNum = String(entry.waiting_number ?? "");
-            const serial = String(entry.serial_number ?? "");
-            const name = (entry.user_name || "guest").toLowerCase();
-            return waitNum.includes(qNum) || serial.includes(qNum) || name.includes(q);
-          });
-        if (!matched) return null;
-        return {
-          id: matched.print_job_id,
-          station_id: station?.id || "",
-          user_id: "",
-          user_name: matched.user_name,
-          user_email: matched.user_email,
-          file_name: matched.file_name,
-          file_names: matched.file_names,
-          files: matched.files,
-          copies: matched.copies || 1,
-          color_mode: (matched.color_mode as PrintJob["color_mode"]) || "BLACK_WHITE",
-          paper_size: (matched.paper_size as PrintJob["paper_size"]) || "A4",
-          double_sided: false,
-          status: "QUEUED",
-          serial_number: matched.serial_number ?? matched.waiting_number,
-          total_pages: (matched as any).total_pages,
-          created_at: (matched as any).created_at || "",
-        } satisfies PrintJob;
-      }
+      const qNum = q.replace(/^w-/, "");
+      const matched = !q
+        ? waitingList[0]
+        : waitingList.find(
+          (entry) =>
+            String(entry.waiting_number ?? "") === qNum ||
+            String(entry.serial_number ?? "") === qNum
+        ) ||
+        waitingList.find((entry) => {
+          const waitNum = String(entry.waiting_number ?? "");
+          const serial = String(entry.serial_number ?? "");
+          const name = (entry.user_name || "guest").toLowerCase();
+          const fileNames = [entry.file_name, ...(entry.file_names || [])]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return (
+            waitNum.includes(qNum) ||
+            serial.includes(qNum) ||
+            name.includes(q) ||
+            fileNames.includes(q)
+          );
+        });
+      if (!matched) return null;
+      return {
+        id: matched.print_job_id,
+        station_id: station?.id || "",
+        user_id: "",
+        user_name: matched.user_name,
+        user_email: matched.user_email,
+        file_name: matched.file_name,
+        file_names: matched.file_names,
+        files: matched.files,
+        copies: matched.copies || 1,
+        color_mode: (matched.color_mode as PrintJob["color_mode"]) || "BLACK_WHITE",
+        paper_size: (matched.paper_size as PrintJob["paper_size"]) || "A4",
+        double_sided: false,
+        status: "QUEUED",
+        serial_number: matched.serial_number ?? matched.waiting_number,
+        total_pages: (matched as any).total_pages,
+        created_at: (matched as any).created_at || "",
+      } satisfies PrintJob;
     }
 
     const activeList =
@@ -752,7 +682,7 @@ export default function OperatorDashboardPage() {
           title={clearTarget === "queue" ? "Clear Current Queue?" : "Clear Waiting Queue?"}
           message={
             clearTarget === "queue"
-              ? `This will remove all ${queue.length} document(s) from the current queue.`
+              ? `This will remove all ${regularQueue.length} document(s) from the current queue.`
               : `This will remove all ${waitingList.length} document(s) from the waiting queue.`
           }
           confirmLabel="Clear All"

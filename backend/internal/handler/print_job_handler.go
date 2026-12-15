@@ -233,6 +233,29 @@ func (h *PrintJobHandler) Complete(c *gin.Context) {
 	})
 }
 
+// Cancel lets the station operator remove a job from its queue or waiting list.
+func (h *PrintJobHandler) Cancel(c *gin.Context) {
+	jobID, ok := requireUUIDParam(c, "id", "job id")
+	if !ok || !h.authorizeJob(c, jobID) {
+		return
+	}
+
+	job, err := h.service.CancelJob(c.Request.Context(), jobID)
+	if err != nil {
+		if errors.Is(err, repository.ErrInvalidJobStatus) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "job is no longer active in the queue"})
+			return
+		}
+		respondInternalError(c, "failed to cancel print job", err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "print job cancelled",
+		"job":     job,
+	})
+}
+
 func (h *PrintJobHandler) OwnerAbsent(c *gin.Context) {
 	jobID, ok := requireUUIDParam(c, "id", "job id")
 	if !ok || !h.authorizeJob(c, jobID) {

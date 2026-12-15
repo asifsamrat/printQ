@@ -9,6 +9,8 @@ export interface SavedLocalFile {
   uri: string;
   name: string;
   mimeType?: string;
+  previewUri?: string;
+  previewUris?: string[];
   createdAt: string;
 }
 
@@ -50,33 +52,80 @@ export async function saveLocalFile(file: {
   uri: string;
   name: string;
   mimeType?: string;
+  previewUri?: string;
+  previewUris?: string[];
 }): Promise<SavedLocalFile> {
   const safeName = file.name?.trim() || 'Untitled';
   const permanentUri = await persistFileToDocumentStorage(file.uri, safeName);
+  const permanentPreviewUri = file.previewUri
+    ? await persistFileToDocumentStorage(file.previewUri, `${safeName}_preview.jpg`)
+    : undefined;
+  const permanentPreviewUris = file.previewUris
+    ? await Promise.all(
+        file.previewUris.map((uri, index) =>
+          persistFileToDocumentStorage(uri, `${safeName}_page_${index + 1}.jpg`)
+        )
+      )
+    : undefined;
   const existing = await getSavedFiles();
   const entry: SavedLocalFile = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     uri: permanentUri,
     name: safeName,
     mimeType: file.mimeType,
+    previewUri: permanentPreviewUri,
+    previewUris: permanentPreviewUris,
     createdAt: new Date().toISOString(),
   };
   await AsyncStorage.setItem(SAVED_FILES_KEY, JSON.stringify([entry, ...existing]));
   return entry;
 }
 
-export async function deleteSavedFile(id: string): Promise<SavedLocalFile[]> {
+/** Renames the saved-file record pointing at `uri` (display name only; the stored file keeps its path). */
+export async function renameSavedFileByUri(
+  uri: string,
+  newName: string
+): Promise<SavedLocalFile[]> {
+  const name = newName.trim();
   const existing = await getSavedFiles();
-  const target = existing.find((f) => f.id === id);
-  const next = existing.filter((f) => f.id !== id);
+  if (!name) return existing;
+  const next = existing.map((f) => (f.uri === uri ? { ...f, name } : f));
+  await AsyncStorage.setItem(SAVED_FILES_KEY, JSON.stringify(next));
+  return next;
+}
+
+export async function deleteSavedFile(id: string): Promise<SavedLocalFile[]> {
+  return deleteSavedFiles([id]);
+}
+
+export async function deleteSavedFiles(ids: string[]): Promise<SavedLocalFile[]> {
+  if (ids.length === 0) return getSavedFiles();
+  const idSet = new Set(ids);
+  const existing = await getSavedFiles();
+  const targets = existing.filter((f) => idSet.has(f.id));
+  const next = existing.filter((f) => !idSet.has(f.id));
   await AsyncStorage.setItem(SAVED_FILES_KEY, JSON.stringify(next));
 
-  if (target?.uri && FileSystem.documentDirectory && target.uri.startsWith(FileSystem.documentDirectory)) {
-    try {
-      await FileSystem.deleteAsync(target.uri, { idempotent: true });
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
+  await Promise.all(
+    targets.map(async (target) => {
+      const storedUris = [target.uri, target.previewUri, ...(target.previewUris || [])].filter(
+        (uri): uri is string => Boolean(uri)
+      );
+      await Promise.all(
+        storedUris.map(async (uri) => {
+          if (
+            FileSystem.documentDirectory &&
+            uri.startsWith(FileSystem.documentDirectory)
+          ) {
+            try {
+              await FileSystem.deleteAsync(uri, { idempotent: true });
+            } catch {
+              // Ignore file cleanup errors after removing the saved-file record.
+            }
+          }
+        })
+      );
+    })
+  );
   return next;
 }

@@ -61,7 +61,8 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*model.
 	query := `
 		SELECT id, name, email, phone, password_hash, role, is_active, created_at, updated_at
 		FROM users
-		WHERE email = $1
+		WHERE LOWER(email) = LOWER($1)
+		LIMIT 1
 	`
 	return r.scanUser(r.db.QueryRow(ctx, query, email))
 }
@@ -149,7 +150,8 @@ func (r *UserRepository) FindByIdentifier(ctx context.Context, identifier string
 	query := `
 		SELECT id, name, email, phone, password_hash, role, is_active, created_at, updated_at
 		FROM users
-		WHERE email = $1 OR phone = $1
+		WHERE LOWER(email) = LOWER($1) OR phone = $1
+		LIMIT 1
 	`
 	return r.scanUser(r.db.QueryRow(ctx, query, identifier))
 }

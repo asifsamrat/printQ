@@ -16,7 +16,15 @@ import { useFocusEffect } from '@react-navigation/native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { addFilesToJob, deleteJob, getJobTracking, getMyJobs, resendJob } from '../api/printJobs';
+import {
+  MY_JOBS_PAGE_LIMIT,
+  addFilesToJob,
+  deleteJob,
+  getJobTracking,
+  getMyJobs,
+  resendJob,
+} from '../api/printJobs';
+import { ApiError } from '../api/client';
 import {
   getLocalJobs,
   isActiveQueueJob,
@@ -69,8 +77,15 @@ function getFileBadge(fileName: string): { icon: keyof typeof Ionicons.glyphMap;
 }
 
 export function MyJobsScreen({ navigation }: Props) {
-  const { user, guestName, hasBackendSession, guestJobIds, removeGuestJobId, addGuestJobId } =
-    useAuth();
+  const {
+    user,
+    guestName,
+    hasBackendSession,
+    guestJobIds,
+    removeGuestJobId,
+    removeGuestJobIds,
+    addGuestJobId,
+  } = useAuth();
   const [jobs, setJobs] = useState<PrintJobTracking[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -150,7 +165,12 @@ export function MyJobsScreen({ navigation }: Props) {
       // Connect to server ONLY for active live queue updates
       if (hasBackendSession) {
         const live = await getMyJobs();
-        const merged = await mergeLiveJobsWithLocal(Array.isArray(live) ? live : []);
+        const liveList = Array.isArray(live) ? live : [];
+        const merged = await mergeLiveJobsWithLocal(liveList, {
+          // A full (non-truncated) server list is authoritative for active jobs.
+          pruneMissingActive: liveList.length < MY_JOBS_PAGE_LIMIT,
+          keepIds: guestJobIds,
+        });
         setJobs(merged);
         setOfflineQueue(false);
       } else {
@@ -162,20 +182,29 @@ export function MyJobsScreen({ navigation }: Props) {
         );
         if (activeIds.length > 0) {
           let anyOk = false;
+          const goneIds: string[] = [];
           const tracked = await Promise.all(
             activeIds.map(async (id) => {
               try {
                 const t = await getJobTracking(id);
                 anyOk = true;
                 return t;
-              } catch {
+              } catch (err) {
+                // 404: the job was deleted or resent elsewhere — stop tracking it.
+                if (err instanceof ApiError && err.status === 404) {
+                  anyOk = true;
+                  goneIds.push(id);
+                }
                 return null;
               }
             })
           );
           const valid = tracked.filter((j): j is PrintJobTracking => j !== null);
-          if (valid.length > 0) {
-            const merged = await mergeLiveJobsWithLocal(valid);
+          if (goneIds.length > 0) {
+            await removeGuestJobIds(goneIds);
+          }
+          if (valid.length > 0 || goneIds.length > 0) {
+            const merged = await mergeLiveJobsWithLocal(valid, { removeIds: goneIds });
             setJobs(merged);
           }
           setOfflineQueue(!anyOk);
@@ -189,7 +218,7 @@ export function MyJobsScreen({ navigation }: Props) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [hasBackendSession, guestJobIds]);
+  }, [hasBackendSession, guestJobIds, removeGuestJobIds]);
 
   useFocusEffect(
     useCallback(() => {
@@ -218,6 +247,11 @@ export function MyJobsScreen({ navigation }: Props) {
     try {
       const newJob = await resendJob(job.id);
       if (newJob?.id) {
+        // The server deletes the original job on resend, so drop it locally too.
+        await removeLocalJob(job.id);
+        if (!hasBackendSession) {
+          await removeGuestJobId(job.id);
+        }
         await upsertLocalJob({
           ...job,
           ...newJob,
@@ -242,7 +276,6 @@ export function MyJobsScreen({ navigation }: Props) {
 
   const handleDelete = (job: PrintJobTracking) => {
     setMenuJob(null);
-    const isCompleted = job.status === 'COMPLETED' || job.status === 'CANCELLED';
     Alert.alert('Delete Print Job', 'Are you sure you want to remove this print job?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -251,12 +284,12 @@ export function MyJobsScreen({ navigation }: Props) {
         onPress: async () => {
           setBusyJobId(job.id);
           try {
-            if (!isCompleted) {
-              try {
-                await deleteJob(job.id);
-              } catch {
-                // Remove from local storage even when offline
-              }
+            // Delete on the server for every status; otherwise the next live refresh
+            // brings finished jobs straight back into the list.
+            try {
+              await deleteJob(job.id);
+            } catch {
+              // Remove from local storage even when offline
             }
             const next = await removeLocalJob(job.id);
             if (!hasBackendSession) {
@@ -281,11 +314,8 @@ export function MyJobsScreen({ navigation }: Props) {
         onPress: async () => {
           setClearingAll(true);
           try {
-            const activeTargets = targetJobs.filter(
-              (j) => j.status !== 'COMPLETED' && j.status !== 'CANCELLED'
-            );
             await Promise.all(
-              activeTargets.map(async (j) => {
+              targetJobs.map(async (j) => {
                 try {
                   await deleteJob(j.id);
                 } catch {
@@ -294,7 +324,7 @@ export function MyJobsScreen({ navigation }: Props) {
               })
             );
             if (!hasBackendSession) {
-              await Promise.all(targetJobs.map((j) => removeGuestJobId(j.id)));
+              await removeGuestJobIds(targetJobs.map((j) => j.id));
             }
             const next = await removeLocalJobs(targetJobs.map((j) => j.id));
             setJobs(next);
@@ -459,7 +489,19 @@ export function MyJobsScreen({ navigation }: Props) {
         {/* Bottom Serial Dial or Offline Notice (for active jobs) */}
         {!isCompletedList && (
           <View style={styles.dialSection}>
-            {isNotDeliveredOffline ? (
+            {job.status === 'CANCELLED' || job.status === 'FAILED' ? (
+              <View style={[styles.offlineBox, styles.cancelledBox]}>
+                <View style={styles.offlineTitleRow}>
+                  <Ionicons name="close-circle-outline" size={15} color="#B91C1C" />
+                  <Text style={[styles.offlineTitle, styles.cancelledTitle]}>
+                    {job.status === 'FAILED' ? 'Print failed' : 'Removed by station'}
+                  </Text>
+                </View>
+                <Text style={[styles.offlineSub, styles.cancelledSub]}>
+                  Use Resend to queue it again
+                </Text>
+              </View>
+            ) : isNotDeliveredOffline ? (
               <View style={styles.offlineBox}>
                 <View style={styles.offlineTitleRow}>
                   <Ionicons name="time-outline" size={15} color="#B45309" />
@@ -514,7 +556,7 @@ export function MyJobsScreen({ navigation }: Props) {
                     { color: isWaiting ? '#D97706' : colors.primary },
                   ]}
                 >
-                  SERIAL
+                  QUEUE
                 </Text>
               </View>
             )}
@@ -999,6 +1041,16 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#D97706',
     marginTop: 2,
+  },
+  cancelledBox: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  cancelledTitle: {
+    color: '#B91C1C',
+  },
+  cancelledSub: {
+    color: '#DC2626',
   },
   dialWrapper: {
     alignItems: 'center',

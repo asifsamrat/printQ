@@ -103,6 +103,7 @@ func SetupRouter(
 				operatorQueue.POST("/print-jobs/:id/start", printJobHandler.StartPrinting)
 				operatorQueue.POST("/print-jobs/:id/complete", printJobHandler.Complete)
 				operatorQueue.POST("/print-jobs/:id/absent", printJobHandler.OwnerAbsent)
+				operatorQueue.POST("/print-jobs/:id/cancel", printJobHandler.Cancel)
 			}
 
 			// Notifications

@@ -30,6 +30,7 @@ type PrintJobTrackingResponse struct {
 	ColorMode   ColorMode `json:"color_mode"`
 	PaperSize   PaperSize `json:"paper_size"`
 	DoubleSided bool      `json:"double_sided"`
+	IsUrgent    bool      `json:"is_urgent"`
 	TotalPages  *int      `json:"total_pages,omitempty"`
 	Message     *string   `json:"message,omitempty"`
 

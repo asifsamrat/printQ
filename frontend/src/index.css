@@ -22,12 +22,20 @@ html {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Must be 0s, not a tiny value: every element defaults to transition-property: all,
+       so any non-zero duration animates html/body from unstyled defaults (a black
+       border) when the stylesheet loads, flashing a black frame on reload. */
+    transition-duration: 0s !important;
   }
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Revealed only once this stylesheet is applied (hidden by the inline style in index.html). */
+html body #root {
+  visibility: visible;
 }
 
 :root {

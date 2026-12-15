@@ -15,7 +15,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { getJobTracking, getMyJobs } from '../api/printJobs';
+import { MY_JOBS_PAGE_LIMIT, getJobTracking, getMyJobs } from '../api/printJobs';
 import { JobCard } from '../components/JobCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { DocumentViewerModal } from '../components/DocumentViewerModal';
@@ -44,6 +44,8 @@ export function HomeScreen({ navigation }: Props) {
     uri: string;
     name: string;
     mimeType?: string;
+    previewUri?: string;
+    previewUris?: string[];
   } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -60,7 +62,11 @@ export function HomeScreen({ navigation }: Props) {
       if (hasBackendSession) {
         const live = await getMyJobs();
         if (Array.isArray(live)) {
-          const merged = await mergeLiveJobsWithLocal(live);
+          const merged = await mergeLiveJobsWithLocal(live, {
+            // A full (non-truncated) server list is authoritative for active jobs.
+            pruneMissingActive: live.length < MY_JOBS_PAGE_LIMIT,
+            keepIds: guestJobIds,
+          });
           setRecentJobs(merged.slice(0, 10));
         }
       } else {
@@ -123,21 +129,44 @@ export function HomeScreen({ navigation }: Props) {
     return names.includes(q);
   });
 
-  const handleImportFile = async () => {
+  const handleImportFile = async (
+    type?: string | string[],
+    expectedExtension?: '.pdf' | '.docx'
+  ) => {
     const result = await DocumentPicker.getDocumentAsync({
+      type,
       multiple: false,
       copyToCacheDirectory: true,
     });
     if (!result.canceled && result.assets?.[0]) {
       const asset = result.assets[0];
+      if (expectedExtension && !asset.name.toLowerCase().endsWith(expectedExtension)) {
+        Alert.alert(
+          'Unsupported file',
+          expectedExtension === '.pdf'
+            ? 'Choose a PDF file to convert to Word.'
+            : 'Choose a DOCX file to convert to PDF. Legacy DOC files are not supported.'
+        );
+        return;
+      }
       const file = {
         uri: asset.uri,
         name: asset.name,
         mimeType: asset.mimeType,
       };
-      const saved = await saveLocalFile(file);
-      setSavedFiles((prev) => [saved, ...prev]);
-      setImportedFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+      try {
+        const saved = await saveLocalFile(file);
+        setSavedFiles((prev) => [saved, ...prev]);
+        setImportedFile({
+          uri: saved.uri,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          previewUri: saved.previewUri,
+          previewUris: saved.previewUris,
+        });
+      } catch {
+        Alert.alert('Import failed', `Could not save "${asset.name}" to this device.`);
+      }
     }
   };
 
@@ -158,9 +187,19 @@ export function HomeScreen({ navigation }: Props) {
         name: asset.fileName || `Image_${Date.now()}.jpg`,
         mimeType: asset.mimeType || 'image/jpeg',
       };
-      const saved = await saveLocalFile(file);
-      setSavedFiles((prev) => [saved, ...prev]);
-      setImportedFile({ uri: saved.uri, name: saved.name, mimeType: saved.mimeType });
+      try {
+        const saved = await saveLocalFile(file);
+        setSavedFiles((prev) => [saved, ...prev]);
+        setImportedFile({
+          uri: saved.uri,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          previewUri: saved.previewUri,
+          previewUris: saved.previewUris,
+        });
+      } catch {
+        Alert.alert('Import failed', 'Could not save the selected image to this device.');
+      }
     }
   };
 
@@ -177,21 +216,24 @@ export function HomeScreen({ navigation }: Props) {
       icon: 'document-text-outline' as const,
       bg: colors.danger,
       fg: '#FFFFFF',
-      onPress: handleImportFile,
+      onPress: () => handleImportFile('application/pdf', '.pdf'),
     },
     {
       label: 'Word to PDF',
       icon: 'document-outline' as const,
       bg: colors.info,
       fg: '#FFFFFF',
-      onPress: handleImportFile,
+      onPress: () =>
+        handleImportFile([
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        ], '.docx'),
     },
     {
       label: 'Import File',
       icon: 'folder-open-outline' as const,
       bg: colors.warning,
       fg: '#FFFFFF',
-      onPress: handleImportFile,
+      onPress: () => handleImportFile(),
     },
     {
       label: 'Import Image',
@@ -344,7 +386,13 @@ export function HomeScreen({ navigation }: Props) {
                     key={f.id}
                     style={styles.activityCard}
                     onPress={() =>
-                      setImportedFile({ uri: f.uri, name: f.name, mimeType: f.mimeType })
+                      setImportedFile({
+                        uri: f.uri,
+                        name: f.name,
+                        mimeType: f.mimeType,
+                        previewUri: f.previewUri,
+                        previewUris: f.previewUris,
+                      })
                     }
                     activeOpacity={0.75}
                   >
@@ -404,9 +452,20 @@ export function HomeScreen({ navigation }: Props) {
       <DocumentViewerModal
         file={importedFile}
         onClose={() => setImportedFile(null)}
+        onConversionSaved={(saved) => setSavedFiles((prev) => [saved, ...prev])}
+        onRename={() => {
+          getSavedFiles()
+            .then(setSavedFiles)
+            .catch(() => null);
+        }}
         onPrint={() => {
+          // Carry the previewed file over so it is attached once a station is chosen.
+          const file = importedFile;
           setImportedFile(null);
-          navigation.navigate('StationsTab');
+          navigation.navigate(
+            'StationsTab',
+            file ? { files: [{ uri: file.uri, name: file.name, mimeType: file.mimeType }] } : undefined
+          );
         }}
       />
 
@@ -419,6 +478,8 @@ export function HomeScreen({ navigation }: Props) {
             uri: saved.uri,
             name: saved.name,
             mimeType: saved.mimeType,
+            previewUri: saved.previewUri,
+            previewUris: saved.previewUris,
           });
         }}
       />

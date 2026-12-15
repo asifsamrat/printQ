@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as authApi from '../api/auth';
 import * as jobsApi from '../api/printJobs';
@@ -27,6 +27,7 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   addGuestJobId: (jobId: string) => Promise<void>;
   removeGuestJobId: (jobId: string) => Promise<void>;
+  removeGuestJobIds: (jobIds: string[]) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -36,6 +37,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [guestName, setGuestName] = useState<string>('Guest');
   const [isLoading, setIsLoading] = useState(true);
   const [guestJobIds, setGuestJobIds] = useState<string[]>([]);
+  // Mirrors guestJobIds so concurrent add/remove calls never work from a stale list.
+  const guestJobIdsRef = useRef<string[]>([]);
   const [hasBackendSession, setHasBackendSession] = useState(false);
 
   const persistLocalUser = async (u: User | null) => {
@@ -50,6 +53,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (ids.length === 0) return;
     try {
       await jobsApi.claimGuestJobs(ids);
+      guestJobIdsRef.current = [];
       setGuestJobIds([]);
       await AsyncStorage.removeItem(GUEST_JOBS_KEY);
     } catch {
@@ -68,7 +72,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setGuestName(storedName);
 
         const storedGuest = await AsyncStorage.getItem(GUEST_JOBS_KEY);
-        const parsedGuest: string[] = storedGuest ? JSON.parse(storedGuest) : [];
+        let parsedGuest: string[] = [];
+        try {
+          const raw = storedGuest ? JSON.parse(storedGuest) : [];
+          parsedGuest = Array.isArray(raw) ? raw : [];
+        } catch {
+          // Ignore corrupt guest-job cache
+        }
+        guestJobIdsRef.current = parsedGuest;
         setGuestJobIds(parsedGuest);
 
         const cachedUserRaw = await AsyncStorage.getItem(LOCAL_USER_KEY);
@@ -131,7 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setHasBackendSession(true);
     setUser(res.user);
     await persistLocalUser(res.user);
-    await claimPendingGuestJobs(guestJobIds);
+    await claimPendingGuestJobs(guestJobIdsRef.current);
   };
 
   const signUp = async (payload: { name: string; email?: string; phone?: string; password: string }) => {
@@ -140,7 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setHasBackendSession(true);
     setUser(res.user);
     await persistLocalUser(res.user);
-    await claimPendingGuestJobs(guestJobIds);
+    await claimPendingGuestJobs(guestJobIdsRef.current);
   };
 
   const signInWithGoogle = async (credential: string) => {
@@ -149,7 +160,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setHasBackendSession(true);
     setUser(res.user);
     await persistLocalUser(res.user);
-    await claimPendingGuestJobs(guestJobIds);
+    await claimPendingGuestJobs(guestJobIdsRef.current);
   };
 
   const signOut = async () => {
@@ -159,18 +170,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await persistLocalUser(null);
   };
 
-  const addGuestJobId = async (jobId: string) => {
-    if (!jobId) return;
-    const next = Array.from(new Set([jobId, ...guestJobIds]));
+  // Stable callbacks: screens list these in hook dependency arrays.
+  const updateGuestJobIds = useCallback(async (updater: (prev: string[]) => string[]) => {
+    const next = updater(guestJobIdsRef.current);
+    guestJobIdsRef.current = next;
     setGuestJobIds(next);
     await AsyncStorage.setItem(GUEST_JOBS_KEY, JSON.stringify(next));
-  };
+  }, []);
 
-  const removeGuestJobId = async (jobId: string) => {
-    const next = guestJobIds.filter((id) => id !== jobId);
-    setGuestJobIds(next);
-    await AsyncStorage.setItem(GUEST_JOBS_KEY, JSON.stringify(next));
-  };
+  const addGuestJobId = useCallback(
+    async (jobId: string) => {
+      if (!jobId) return;
+      await updateGuestJobIds((prev) => Array.from(new Set([jobId, ...prev])));
+    },
+    [updateGuestJobIds]
+  );
+
+  const removeGuestJobIds = useCallback(
+    async (jobIds: string[]) => {
+      if (jobIds.length === 0) return;
+      const drop = new Set(jobIds);
+      await updateGuestJobIds((prev) => prev.filter((id) => !drop.has(id)));
+    },
+    [updateGuestJobIds]
+  );
+
+  const removeGuestJobId = useCallback(
+    (jobId: string) => removeGuestJobIds([jobId]),
+    [removeGuestJobIds]
+  );
 
   return (
     <AuthContext.Provider
@@ -187,6 +215,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signOut,
         addGuestJobId,
         removeGuestJobId,
+        removeGuestJobIds,
       }}
     >
       {children}

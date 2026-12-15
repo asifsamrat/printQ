@@ -62,9 +62,12 @@ export async function createPrintJob(params: {
   return res?.job ?? res;
 }
 
+export const MY_JOBS_PAGE_LIMIT = 100;
+
 export async function getMyJobs(): Promise<PrintJobTracking[]> {
+  // Fetch the maximum page so the list can be treated as the user's full recent history.
   const res = await apiRequest<{ jobs?: PrintJobTracking[] } | PrintJobTracking[]>(
-    '/print-jobs/me'
+    `/print-jobs/me?limit=${MY_JOBS_PAGE_LIMIT}`
   );
   if (Array.isArray(res)) return res;
   return Array.isArray(res?.jobs) ? res.jobs : [];

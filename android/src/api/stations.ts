@@ -8,5 +8,9 @@ export async function getStations(): Promise<PrintStation[]> {
 }
 
 export async function getStationById(id: string): Promise<PrintStation> {
-  return apiRequest<PrintStation>(`/stations/${id}`);
+  // The API wraps the record: { station: {...} }.
+  const res = await apiRequest<{ station?: PrintStation } & Partial<PrintStation>>(
+    `/stations/${id}`
+  );
+  return (res?.station ?? res) as PrintStation;
 }

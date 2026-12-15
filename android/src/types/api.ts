@@ -23,7 +23,11 @@ export interface PrintStation {
   address: string;
   phone?: string;
   is_open: boolean;
+  bw_price_per_page?: number;
+  color_price_per_page?: number;
   created_by: string;
+  owner_email?: string;
+  owner_name?: string;
   created_at: string;
   updated_at: string;
 }

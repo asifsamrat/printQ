@@ -29,15 +29,26 @@ func NewQueueRepository(db *pgxpool.Pool) *QueueRepository {
 	}
 }
 
-// nextStationSerialTx atomically allocates the next monotonic serial number for a station.
+// nextStationSerialTx atomically allocates the station's next serial number for today. A new
+// day first renumbers the waiting customers from 1, so numbers restart every day. The new job
+// must be inserted with serial_date = the station's serial_date (see stationSerialDateSQL).
 func nextStationSerialTx(ctx context.Context, tx pgx.Tx, stationID string) (int, error) {
+	if _, err := rolloverStationDayTx(ctx, tx, stationID); err != nil {
+		return 0, err
+	}
+
 	var lastSerial int
 	err := tx.QueryRow(
 		ctx,
 		`
 		SELECT GREATEST(
 			ps.last_serial_number,
-			COALESCE((SELECT MAX(pj.serial_number) FROM print_jobs pj WHERE pj.station_id = ps.id), 0)
+			COALESCE((
+				SELECT MAX(pj.serial_number)
+				FROM print_jobs pj
+				WHERE pj.station_id = ps.id
+				  AND pj.serial_date = ps.serial_date
+			), 0)
 		)
 		FROM print_stations ps
 		WHERE ps.id = $1
@@ -109,10 +120,12 @@ func (r *QueueRepository) CreateQueuedJobWithFiles(
 			is_urgent,
 			guest_name,
 			total_pages,
-			message
+			message,
+			serial_date
 		)
 		VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+			`+stationSerialDateSQL+`
 		)
 		RETURNING
 			id,
@@ -238,6 +251,11 @@ func (r *QueueRepository) GetQueue(
 		) f ON true
 		WHERE p.station_id = $1
 		  AND p.status IN ('QUEUED', 'CALLED', 'PRINTING')
+		  -- A customer still on the waiting list is shown there only, never in both lists.
+		  AND NOT EXISTS (
+			SELECT 1 FROM waiting_list w
+			WHERE w.print_job_id = p.id AND w.status = 'WAITING'
+		  )
 		ORDER BY p.serial_number ASC
 	`
 
@@ -433,12 +451,23 @@ func (r *QueueRepository) StartPrinting(
 	ctx context.Context,
 	jobID string,
 ) (*model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
 	var job model.PrintJob
 
+	// A customer can have several files, so printing one of them must not move the job anywhere:
+	// a queued job becomes PRINTING (it stays in the current queue) and a job on the waiting list
+	// keeps its OWNER_ABSENT status and its waiting entry. Only CompleteJob ("Done") finishes it.
 	query := `
 		UPDATE print_jobs
 		SET
-			status = 'PRINTING',
+			status = CASE WHEN status = 'OWNER_ABSENT' THEN status ELSE 'PRINTING' END,
 			started_at = COALESCE(started_at, NOW()),
 			updated_at = NOW()
 		WHERE id = $1
@@ -461,7 +490,7 @@ func (r *QueueRepository) StartPrinting(
 			updated_at
 	`
 
-	err := r.db.QueryRow(ctx, query, jobID).Scan(
+	err = tx.QueryRow(ctx, query, jobID).Scan(
 		&job.ID,
 		&job.UserID,
 		&job.StationID,
@@ -483,6 +512,93 @@ func (r *QueueRepository) StartPrinting(
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrInvalidJobStatus
 		}
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &job, nil
+}
+
+// CancelJob lets the station operator drop a job from its active queue or waiting list.
+func (r *QueueRepository) CancelJob(
+	ctx context.Context,
+	jobID string,
+) (*model.PrintJob, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var job model.PrintJob
+	err = tx.QueryRow(
+		ctx,
+		`
+		UPDATE print_jobs
+		SET
+			status = 'CANCELLED',
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status IN ('QUEUED', 'CALLED', 'PRINTING', 'OWNER_ABSENT')
+		RETURNING
+			id,
+			user_id,
+			station_id,
+			serial_number,
+			status
+		`,
+		jobID,
+	).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.StationID,
+		&job.SerialNumber,
+		&job.Status,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvalidJobStatus
+		}
+		return nil, err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`
+		UPDATE waiting_list
+		SET status = 'CANCELLED'
+		WHERE print_job_id = $1
+		  AND status IN ('WAITING', 'CALLED')
+		`,
+		job.ID,
+	); err != nil {
+		return nil, err
+	}
+
+	if job.UserID != nil {
+		if err := insertNotificationTx(
+			ctx,
+			tx,
+			*job.UserID,
+			"JOB_CANCELLED",
+			"Print job removed",
+			"The printing station removed your print job from its queue.",
+			map[string]any{
+				"print_job_id":  job.ID,
+				"station_id":    job.StationID,
+				"serial_number": job.SerialNumber,
+			},
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 
@@ -605,6 +721,19 @@ func (r *QueueRepository) MarkOwnerAbsentAndCreateWaiting(
 	}()
 
 	var job model.PrintJob
+
+	// Start a new day first (renumbering from 1) so the waiting number below is today's.
+	// The station row is locked before the job row, in the same order as job creation.
+	var stationID string
+	if err := tx.QueryRow(ctx, `SELECT station_id FROM print_jobs WHERE id = $1`, jobID).Scan(&stationID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrInvalidJobStatus
+		}
+		return nil, nil, err
+	}
+	if _, err := rolloverStationDayTx(ctx, tx, stationID); err != nil {
+		return nil, nil, err
+	}
 
 	err = tx.QueryRow(
 		ctx,
@@ -1092,7 +1221,8 @@ func (r *QueueRepository) RemoveWaitingEntry(
 	}
 
 	if job.UserID != nil {
-		_ = insertNotificationTx(
+		// A failed insert aborts the transaction, so the error must not be ignored.
+		if err := insertNotificationTx(
 			ctx,
 			tx,
 			*job.UserID,
@@ -1100,10 +1230,13 @@ func (r *QueueRepository) RemoveWaitingEntry(
 			"Print job removed",
 			"Your print job has been removed from the waiting list.",
 			map[string]any{
-				"job_id":         job.ID,
+				"print_job_id":   job.ID,
+				"station_id":     job.StationID,
 				"waiting_number": entry.WaitingNumber,
 			},
-		)
+		); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1130,6 +1263,7 @@ const trackingSelectBase = `
 		p.color_mode,
 		p.paper_size,
 		p.double_sided,
+		p.is_urgent,
 		p.total_pages,
 		p.message,
 		p.created_at,
@@ -1151,6 +1285,7 @@ const trackingSelectBase = `
 			FROM print_jobs c
 			WHERE c.station_id = p.station_id
 			  AND c.status = 'COMPLETED'
+			  AND c.serial_date = s.serial_date
 		) AS last_finished_serial,
 		s.last_serial_number AS total_station_serial,
 		(
@@ -1253,7 +1388,9 @@ func (r *QueueRepository) DeleteJob(
 	var query string
 	var args []any
 	if userID != "" {
-		query = `DELETE FROM print_jobs WHERE id = $1 AND user_id = $2`
+		// A signed-in user may also remove guest jobs they sent before logging in
+		// (same rule as resend / add-files).
+		query = `DELETE FROM print_jobs WHERE id = $1 AND (user_id = $2 OR user_id IS NULL)`
 		args = []any{jobID, userID}
 	} else {
 		query = `DELETE FROM print_jobs WHERE id = $1 AND user_id IS NULL`
@@ -1346,6 +1483,7 @@ func scanTrackingRow(row pgx.Row) (*model.PrintJobTrackingResponse, error) {
 		&job.ColorMode,
 		&job.PaperSize,
 		&job.DoubleSided,
+		&job.IsUrgent,
 		&totalPages,
 		&job.Message,
 		&job.CreatedAt,
@@ -1418,7 +1556,7 @@ func (r *QueueRepository) GetJobFileByID(
 		FROM print_job_files
 		WHERE id::text = $1
 		   OR stored_filename = $1
-		   OR stored_filename LIKE $1 || '.%'
+		   OR split_part(stored_filename, '.', 1) = $1
 		LIMIT 1
 	`
 	var file model.PrintJobFile
@@ -1593,6 +1731,7 @@ func (r *QueueRepository) ResendJob(
 	// Fetch original job
 	var origJob model.PrintJob
 	var origUserID *string
+	var origGuestName *string
 	queryOrig := `
 		SELECT
 			id,
@@ -1602,9 +1741,13 @@ func (r *QueueRepository) ResendJob(
 			color_mode,
 			paper_size,
 			double_sided,
-			total_pages
+			is_urgent,
+			guest_name,
+			total_pages,
+			message
 		FROM print_jobs
 		WHERE id = $1
+		FOR UPDATE
 	`
 	err = tx.QueryRow(ctx, queryOrig, jobID).Scan(
 		&origJob.ID,
@@ -1614,7 +1757,10 @@ func (r *QueueRepository) ResendJob(
 		&origJob.ColorMode,
 		&origJob.PaperSize,
 		&origJob.DoubleSided,
+		&origJob.IsUrgent,
+		&origGuestName,
 		&origJob.TotalPages,
+		&origJob.Message,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1683,7 +1829,16 @@ func (r *QueueRepository) ResendJob(
 		ColorMode:    origJob.ColorMode,
 		PaperSize:    origJob.PaperSize,
 		DoubleSided:  origJob.DoubleSided,
+		IsUrgent:     origJob.IsUrgent,
 		TotalPages:   origJob.TotalPages,
+		Message:      origJob.Message,
+	}
+
+	// Keep the guest display name only while the job stays anonymous.
+	var guestName *string
+	if newJob.UserID == nil {
+		guestName = origGuestName
+		newJob.UserName = origGuestName
 	}
 
 	err = tx.QueryRow(
@@ -1698,9 +1853,13 @@ func (r *QueueRepository) ResendJob(
 			color_mode,
 			paper_size,
 			double_sided,
-			total_pages
+			is_urgent,
+			guest_name,
+			total_pages,
+			message,
+			serial_date
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, `+stationSerialDateSQL+`)
 		RETURNING id, created_at, updated_at
 		`,
 		newJob.UserID,
@@ -1711,7 +1870,10 @@ func (r *QueueRepository) ResendJob(
 		newJob.ColorMode,
 		newJob.PaperSize,
 		newJob.DoubleSided,
+		newJob.IsUrgent,
+		guestName,
 		newJob.TotalPages,
+		newJob.Message,
 	).Scan(
 		&newJob.ID,
 		&newJob.CreatedAt,

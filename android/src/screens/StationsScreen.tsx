@@ -23,7 +23,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'StationsTab'>;
 const SAVED_STATIONS_KEY = 'printq_saved_station_ids';
 const CACHED_STATIONS_KEY = 'printq_cached_stations';
 
-export function StationsScreen({ navigation }: Props) {
+export function StationsScreen({ navigation, route }: Props) {
   const [stations, setStations] = useState<PrintStation[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>([]);
   const [query, setQuery] = useState('');
@@ -37,15 +37,17 @@ export function StationsScreen({ navigation }: Props) {
         AsyncStorage.getItem(SAVED_STATIONS_KEY),
         AsyncStorage.getItem(CACHED_STATIONS_KEY),
       ]);
-      if (storedSaved) {
-        setSavedIds(JSON.parse(storedSaved));
-      }
-      if (storedCached) {
-        const parsedCached = JSON.parse(storedCached);
+      // Corrupt cache entries must not block the live station fetch below.
+      try {
+        const parsedSaved = storedSaved ? JSON.parse(storedSaved) : [];
+        if (Array.isArray(parsedSaved)) setSavedIds(parsedSaved);
+        const parsedCached = storedCached ? JSON.parse(storedCached) : [];
         if (Array.isArray(parsedCached) && parsedCached.length > 0) {
           setStations(parsedCached);
           setLoading(false);
         }
+      } catch {
+        // Ignore corrupt cache
       }
 
       const liveData = await getStations();
@@ -76,7 +78,10 @@ export function StationsScreen({ navigation }: Props) {
   const filtered = (Array.isArray(stations) ? stations : []).filter((s) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
-    return s.name.toLowerCase().includes(q) || s.address.toLowerCase().includes(q);
+    // Match the web app: search by station name, address, owner email/name or phone.
+    return [s.name, s.address, s.owner_email, s.owner_name, s.phone].some(
+      (field) => typeof field === 'string' && field.toLowerCase().includes(q)
+    );
   });
 
   const savedStations = filtered.filter((s) => savedIds.includes(s.id));
@@ -154,7 +159,11 @@ export function StationsScreen({ navigation }: Props) {
               station={item}
               isSaved={savedIds.includes(item.id)}
               onToggleSave={() => toggleSave(item.id)}
-              onPress={() => navigation.navigate('CreateJob', { station: item })}
+              onPress={() => {
+                const files = route.params?.files;
+                if (files) navigation.setParams({ files: undefined });
+                navigation.navigate('CreateJob', { station: item, files });
+              }}
             />
           )}
           ListEmptyComponent={

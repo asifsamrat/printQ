@@ -19,7 +19,8 @@ import { colors, radii, spacing, typography } from '../theme/theme';
 WebBrowser.maybeCompleteAuthSession();
 
 export function AccountScreen() {
-  const { user, guestName, saveLocalProfile, signInWithGoogle, signOut } = useAuth();
+  const { user, guestName, hasBackendSession, saveLocalProfile, signInWithGoogle, signOut } =
+    useAuth();
   const [name, setName] = useState(user?.name || guestName);
   const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(user?.phone || '');
@@ -59,6 +60,8 @@ export function AccountScreen() {
     try {
       await saveLocalProfile({ name, email, phone });
       Alert.alert('Saved Offline', 'Your profile is saved in local storage.');
+    } catch {
+      Alert.alert('Save failed', 'Could not save your profile on this device.');
     } finally {
       setSavingLocal(false);
     }
@@ -136,7 +139,8 @@ export function AccountScreen() {
         </TouchableOpacity>
       </View>
 
-      {Boolean(GOOGLE_CLIENT_ID) && !user && (
+      {/* A locally saved offline profile is not a server session; still allow sign-in. */}
+      {Boolean(GOOGLE_CLIENT_ID || GOOGLE_ANDROID_CLIENT_ID) && !hasBackendSession && (
         <TouchableOpacity
           style={styles.googleBtn}
           onPress={() => promptAsync()}

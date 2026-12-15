@@ -55,6 +55,9 @@ func main() {
 	notificationService := service.NewNotificationService(notificationRepo)
 	wsTicketService := service.NewWebSocketTicketService(wsTicketRepo)
 
+	// Restart queue serial numbers from 1 every new day.
+	go printJobService.RunDailyRollover(context.Background())
+
 	// Handlers
 	authHandler := handler.NewAuthHandler(authService)
 	userHandler := handler.NewUserHandler(userRepo, authService)

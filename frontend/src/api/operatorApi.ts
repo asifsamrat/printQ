@@ -48,8 +48,9 @@ export async function removeWaitingEntry(waitingId: string): Promise<void> {
   await api.delete(`/waiting/${encodeURIComponent(waitingId)}`);
 }
 
-export async function deletePrintJob(jobId: string): Promise<void> {
-  await api.delete(`/print-jobs/${encodeURIComponent(jobId)}`);
+/** Operator-side removal of a job from the station queue (marks it CANCELLED). */
+export async function cancelPrintJob(jobId: string): Promise<void> {
+  await api.post(`/print-jobs/${encodeURIComponent(jobId)}/cancel`);
 }
 
 export async function getStationSummary(stationId: string): Promise<StationSummaryResponse> {

@@ -26,10 +26,11 @@ type CreatePrintStationRequest struct {
 }
 
 type UpdatePrintStationRequest struct {
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	Address     string `json:"address,omitempty"`
-	Phone             string   `json:"phone,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Address string `json:"address,omitempty"`
+	// Pointers distinguish "not sent" (nil, keep) from "sent empty" (clear the value).
+	Description       *string  `json:"description,omitempty"`
+	Phone             *string  `json:"phone,omitempty"`
 	IsOpen            *bool    `json:"is_open,omitempty"`
 	BwPricePerPage    *float64 `json:"bw_price_per_page,omitempty"`
 	ColorPricePerPage *float64 `json:"color_price_per_page,omitempty"`

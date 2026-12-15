@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { AlertCircle } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
@@ -25,6 +25,12 @@ export function AuthCard({
 }: AuthCardProps) {
   const { signInWithGoogleFirebase } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const fromState = (location.state as { from?: unknown } | null)?.from;
+  const redirectTo =
+    typeof fromState === "string" && fromState.startsWith("/") && !fromState.startsWith("//")
+      ? fromState
+      : "/";
 
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -34,7 +40,7 @@ export function AuthCard({
       setError("");
       setSubmitting(true);
       await signInWithGoogleFirebase();
-      navigate("/", { replace: true });
+      navigate(redirectTo, { replace: true });
     } catch (err: any) {
       console.error("Google auth failed:", err);
       if (err?.code === "auth/popup-closed-by-user") {

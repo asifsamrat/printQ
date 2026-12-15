@@ -60,11 +60,28 @@ export async function removeLocalJobs(jobIds: string[]): Promise<PrintJobTrackin
  * preserving local history and generating offline notifications on status transitions.
  */
 export async function mergeLiveJobsWithLocal(
-  liveJobs: PrintJobTracking[]
+  liveJobs: PrintJobTracking[],
+  options: { removeIds?: string[]; pruneMissingActive?: boolean; keepIds?: string[] } = {}
 ): Promise<PrintJobTracking[]> {
   const existing = await getLocalJobs();
   const byId = new Map<string, PrintJobTracking>();
-  existing.forEach((j) => byId.set(j.id, j));
+  const liveIds = new Set(liveJobs.map((j) => j.id));
+  const removeIds = new Set(options.removeIds || []);
+  const keepIds = new Set(options.keepIds || []);
+  existing.forEach((j) => {
+    if (removeIds.has(j.id)) return;
+    // When the server list is authoritative, an active job it no longer returns was
+    // deleted or resent elsewhere; keep finished jobs as local history.
+    if (
+      options.pruneMissingActive &&
+      isActiveQueueJob(j) &&
+      !liveIds.has(j.id) &&
+      !keepIds.has(j.id)
+    ) {
+      return;
+    }
+    byId.set(j.id, j);
+  });
 
   for (const live of liveJobs) {
     const prev = byId.get(live.id);
@@ -88,6 +105,20 @@ export async function mergeLiveJobsWithLocal(
           title: 'Print completed',
           message: `Ready for pickup at ${live.station_name || 'Print Station'}.`,
           type: 'QUEUE_COMPLETED',
+        });
+      } else if (live.status === 'OWNER_ABSENT') {
+        await addLocalNotification({
+          title: 'Moved to waiting list',
+          message: `You were not present at ${live.station_name || 'the print station'}${
+            live.waiting_number != null ? ` (waiting #W${live.waiting_number})` : ''
+          }.`,
+          type: 'QUEUE_WAITING',
+        });
+      } else if (live.status === 'CANCELLED') {
+        await addLocalNotification({
+          title: 'Print job removed',
+          message: `${live.station_name || 'The print station'} removed your print job.`,
+          type: 'QUEUE_CANCELLED',
         });
       }
     }

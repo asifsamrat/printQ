@@ -71,15 +71,19 @@ CREATE INDEX IF NOT EXISTS idx_print_stations_owner   ON print_stations(created_
 ALTER TABLE print_stations ALTER COLUMN is_open SET DEFAULT TRUE;
 ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS bw_price_per_page NUMERIC(10,2) NOT NULL DEFAULT 0;
 ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS color_price_per_page NUMERIC(10,2) NOT NULL DEFAULT 0;
+-- The day the serial/waiting counters belong to. On a new day the counters restart at 1 and
+-- every customer still in the queue or on the waiting list is renumbered from 1 (NULL = never
+-- rolled over, so the first rollover renumbers the existing queue).
+ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS serial_date DATE;
 
 COMMENT ON TABLE  print_stations IS 'Printing stations owned by users; includes open/offline toggle and atomic queue counters.';
-COMMENT ON COLUMN print_stations.last_serial_number  IS 'Monotonic counter locked FOR UPDATE when assigning new print job serial numbers.';
+COMMENT ON COLUMN print_stations.last_serial_number  IS 'Daily counter (see serial_date) locked FOR UPDATE when assigning new print job serial numbers.';
 COMMENT ON COLUMN print_stations.last_waiting_number IS 'Monotonic counter locked FOR UPDATE when placing absent customers on hold.';
 
 -- ----------------------------------------------------------------------------
 -- 3. PRINT JOBS
 -- Queued print requests sent to a station by registered users or guests
--- (user_id IS NULL). Enforces unique (station_id, serial_number) ordering.
+-- (user_id IS NULL). serial_number is the station's daily queue number (see serial_date).
 --
 -- Status lifecycle:
 --   QUEUED ──▶ CALLED ──▶ PRINTING ──▶ COMPLETED
@@ -111,8 +115,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     ),
     CONSTRAINT print_jobs_copies_check CHECK (copies > 0),
     CONSTRAINT print_jobs_color_check  CHECK (color_mode IN ('BLACK_WHITE', 'COLOR')),
-    CONSTRAINT print_jobs_paper_check  CHECK (paper_size IN ('A4', 'A3', 'A5', 'LETTER', 'LEGAL')),
-    CONSTRAINT print_jobs_station_serial_key UNIQUE (station_id, serial_number)
+    CONSTRAINT print_jobs_paper_check  CHECK (paper_size IN ('A4', 'A3', 'A5', 'LETTER', 'LEGAL'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_print_jobs_station_status ON print_jobs(station_id, status);
@@ -121,6 +124,11 @@ CREATE INDEX IF NOT EXISTS idx_print_jobs_created_at     ON print_jobs(created_a
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS message TEXT;
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS is_urgent BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS guest_name VARCHAR(100);
+-- Serial numbers restart every day, so they are unique per station and day, not forever.
+-- Allocation is serialized by locking the station row, so no unique index is needed.
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS serial_date DATE;
+ALTER TABLE print_jobs DROP CONSTRAINT IF EXISTS print_jobs_station_serial_key;
+CREATE INDEX IF NOT EXISTS idx_print_jobs_station_day_serial ON print_jobs(station_id, serial_date, serial_number);
 
 COMMENT ON TABLE  print_jobs IS 'Print requests ordered by per-station serial_number; NULL user_id supports guest uploads.';
 
@@ -163,6 +171,17 @@ CREATE TABLE IF NOT EXISTS waiting_list (
 );
 
 CREATE INDEX IF NOT EXISTS idx_waiting_list_status ON waiting_list(status);
+
+-- Repair: an older StartPrinting moved a waiting customer's job back into the active queue
+-- while its waiting entry stayed WAITING, so the same customer (same serial) showed in both
+-- the queue and the waiting list. Such a job belongs on the waiting list until "Done".
+UPDATE print_jobs p
+SET status = 'OWNER_ABSENT',
+    updated_at = NOW()
+FROM waiting_list w
+WHERE w.print_job_id = p.id
+  AND w.status = 'WAITING'
+  AND p.status IN ('QUEUED', 'CALLED', 'PRINTING');
 
 COMMENT ON TABLE waiting_list IS 'On-hold customers marked OWNER_ABSENT (1:1 per print job).';
 

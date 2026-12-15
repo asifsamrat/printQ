@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  LayoutChangeEvent,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -12,17 +14,28 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { WebView } from 'react-native-webview';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radii, spacing } from '../theme/theme';
-import { convertPdfToWord } from '../utils/pdfToWord';
+import { SavedLocalFile, renameSavedFileByUri } from '../utils/savedFiles';
+import { readUriAsBase64 } from '../utils/base64';
+import {
+  convertPdfToWord,
+  convertScanToWord,
+  convertWordToPdf,
+  loadDocxPreviewHtml,
+  readDocxText,
+  writeDocxText,
+} from '../utils/documentConverter';
+import { PdfPageModel, buildPdfViewerHtml } from '../utils/pdfViewerHtml';
 
 export interface ViewerFile {
   uri: string;
   name: string;
   mimeType?: string;
+  previewUri?: string;
+  previewUris?: string[];
 }
 
 interface DocumentViewerModalProps {
@@ -33,77 +46,110 @@ interface DocumentViewerModalProps {
   onAdd?: () => void;
   onPrint?: () => void;
   onConvert?: (target: 'WORD' | 'PDF') => void;
+  onConversionSaved?: (file: SavedLocalFile) => void;
   onReorder?: () => void;
   onMerge?: () => void;
 }
 
-function buildPdfHtml(base64Data: string): string {
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <style>
-    body { margin: 0; padding: 12px; background: #F1F5F9; }
-    canvas { display: block; width: 100%; height: auto; margin-bottom: 12px; background: #fff; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
-    #page-badge {
-      position: fixed;
-      top: 12px;
-      right: 14px;
-      background: rgba(15, 23, 42, 0.8);
-      color: #fff;
-      font-family: sans-serif;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: 999px;
-      z-index: 10;
-    }
-  </style>
-</head>
-<body>
-  <div id="page-badge">Page 1</div>
-  <div id="pages"></div>
-  <script>
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const raw = atob('${base64Data}');
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    let totalPages = 1;
-    const badge = document.getElementById('page-badge');
-    const canvases = [];
-    pdfjsLib.getDocument({ data: bytes }).promise.then(async (pdf) => {
-      totalPages = pdf.numPages;
-      badge.textContent = 'Page 1 / ' + totalPages;
-      const container = document.getElementById('pages');
-      for (let p = 1; p <= pdf.numPages; p++) {
-        const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: 1.5 });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        container.appendChild(canvas);
-        canvases.push(canvas);
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-      }
-    });
-    window.addEventListener('scroll', () => {
-      const mid = window.scrollY + window.innerHeight / 2;
-      for (let i = 0; i < canvases.length; i++) {
-        const top = canvases[i].offsetTop;
-        const bottom = top + canvases[i].offsetHeight;
-        if (mid >= top && mid <= bottom) {
-          badge.textContent = 'Page ' + (i + 1) + ' / ' + totalPages;
-          break;
-        }
-      }
-    });
-  </script>
-</body>
-</html>`;
+interface PdfExtractRequest {
+  run: string;
+  pages: PdfPageModel[];
+  resolve: (pages: PdfPageModel[]) => void;
+  reject: (error: Error) => void;
+  timeout: ReturnType<typeof setTimeout>;
 }
 
-export function DocumentViewerModal({
+/** A4 portrait, used until a page image reports its real size. */
+const DEFAULT_PAGE_ASPECT = 210 / 297;
+
+/** One scanned page, sized to its own aspect ratio like a rendered PDF page. */
+function ScanPreviewPage({
+  uri,
+  onLayout,
+}: {
+  uri: string;
+  onLayout: (e: LayoutChangeEvent) => void;
+}) {
+  const [aspect, setAspect] = useState(DEFAULT_PAGE_ASPECT);
+  useEffect(() => {
+    let alive = true;
+    Image.getSize(
+      uri,
+      (w, h) => {
+        if (alive && w > 0 && h > 0) setAspect(w / h);
+      },
+      () => undefined
+    );
+    return () => {
+      alive = false;
+    };
+  }, [uri]);
+  return (
+    <View style={styles.scanPreviewPage} onLayout={onLayout}>
+      <Image source={{ uri }} style={[styles.scanPreviewImage, { aspectRatio: aspect }]} resizeMode="contain" />
+    </View>
+  );
+}
+
+/** Scanned pages in a scrolling column with a floating "Page x / n" badge, matching the PDF viewer. */
+function ScanPagesPreview({ uris }: { uris: string[] }) {
+  const [current, setCurrent] = useState(1);
+  const pageTops = useRef<number[]>([]);
+  const pageHeights = useRef<number[]>([]);
+  const viewportH = useRef(0);
+  const total = uris.length;
+
+  const updateCurrent = (scrollY: number) => {
+    const mid = scrollY + viewportH.current / 2;
+    let page = 1;
+    for (let i = 0; i < total; i++) {
+      const top = pageTops.current[i];
+      if (top === undefined) continue;
+      if (mid >= top) page = i + 1;
+      if (mid < top + (pageHeights.current[i] ?? 0)) break;
+    }
+    setCurrent((prev) => (prev === page ? prev : page));
+  };
+
+  return (
+    <View style={styles.scanPreviewWrap}>
+      <ScrollView
+        style={styles.scanPreviewScroll}
+        contentContainerStyle={styles.scanPreviewContent}
+        showsVerticalScrollIndicator
+        scrollEventThrottle={32}
+        onLayout={(e) => {
+          viewportH.current = e.nativeEvent.layout.height;
+        }}
+        onScroll={(e) => updateCurrent(e.nativeEvent.contentOffset.y)}
+      >
+        {uris.map((uri, index) => (
+          <ScanPreviewPage
+            key={`${uri}-${index}`}
+            uri={uri}
+            onLayout={(e) => {
+              pageTops.current[index] = e.nativeEvent.layout.y;
+              pageHeights.current[index] = e.nativeEvent.layout.height;
+            }}
+          />
+        ))}
+      </ScrollView>
+      <View style={styles.pageBadge} pointerEvents="none">
+        <Text style={styles.pageBadgeText}>
+          Page {current} / {total}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** Remounts per file, so every document opens with fresh viewer state. */
+export function DocumentViewerModal(props: DocumentViewerModalProps) {
+  if (!props.file) return null;
+  return <DocumentViewerContent key={props.file.uri} {...props} />;
+}
+
+function DocumentViewerContent({
   file,
   onClose,
   onSave,
@@ -111,75 +157,70 @@ export function DocumentViewerModal({
   onAdd,
   onPrint,
   onConvert,
+  onConversionSaved,
   onReorder,
   onMerge,
 }: DocumentViewerModalProps) {
-  const [pdfHtml, setPdfHtml] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [converting, setConverting] = useState(false);
-  const [wordText, setWordText] = useState('');
-  const [savingWord, setSavingWord] = useState(false);
-  const [title, setTitle] = useState(file?.name || '');
-
   const lower = file?.name.toLowerCase() || '';
   const mime = (file?.mimeType || '').toLowerCase();
   const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(lower);
   const isPdf = mime.includes('pdf') || lower.endsWith('.pdf');
   const isWord = mime.includes('word') || lower.endsWith('.doc') || lower.endsWith('.docx');
   const convertTarget: 'WORD' | 'PDF' = isPdf ? 'WORD' : 'PDF';
+  const legacyDoc = isWord && !lower.endsWith('.docx');
+
+  const [pdfHtml, setPdfHtml] = useState<string | null>(null);
+  const [docxHtml, setDocxHtml] = useState<string | null>(null);
+  const [loading, setLoading] = useState((isPdf || isWord) && !legacyDoc);
+  const [error, setError] = useState<string | null>(
+    legacyDoc ? 'Legacy .doc files are not supported. Save this document as .docx to open it.' : null
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertProgress, setConvertProgress] = useState<string | null>(null);
+  const [extractHtml, setExtractHtml] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState(false);
+  const [wordText, setWordText] = useState('');
+  const [savingWord, setSavingWord] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [title, setTitle] = useState(file?.name || '');
+  const pdfBase64 = useRef<string | null>(null);
+  const extractRequest = useRef<PdfExtractRequest | null>(null);
+
 
   useEffect(() => {
-    setTitle(file?.name || '');
-    setRenaming(false);
-    setMenuOpen(false);
-    setPdfHtml(null);
-    setWordText('');
-    setError(null);
-    if (!file) return;
+    if (!file || legacyDoc) return;
 
     if (isWord) {
-      FileSystem.readAsStringAsync(file.uri)
-        .then((raw) => {
-          const bodyMatch = raw.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-          const inner = bodyMatch ? bodyMatch[1] : raw;
-          const plain = inner
-            .replace(/<br\s*\/?>/gi, '\n')
-            .replace(/<\/(p|h1|h2|h3|div|li)>/gi, '\n')
-            .replace(/<[^>]+>/g, '')
-            .replace(/\n{3,}/g, '\n\n')
-            .trim();
-          setWordText(plain);
+      let cancelled = false;
+      loadDocxPreviewHtml(file.uri)
+        .then((html) => {
+          if (!cancelled) setDocxHtml(html);
         })
-        .catch(() => setWordText(''));
-      return;
+        .catch((err: Error) => {
+          if (!cancelled) setError(err.message || 'Could not open this Word document.');
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
     if (!isPdf) return;
 
     let cancelled = false;
-    setLoading(true);
-    fetch(file.uri)
-      .then((res) => res.blob())
-      .then(
-        (blob) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const result = reader.result as string;
-              resolve(result.split(',')[1] || '');
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          })
-      )
+    readUriAsBase64(file.uri)
       .then((base64) => {
-        if (!cancelled) {
-          if (base64) setPdfHtml(buildPdfHtml(base64));
-          else setError('Empty PDF file');
+        if (cancelled) return;
+        if (!base64) {
+          setError('Empty PDF file');
+          return;
         }
+        pdfBase64.current = base64;
+        setPdfHtml(buildPdfViewerHtml(base64));
       })
       .catch((err: any) => {
         if (!cancelled) setError(err?.message || 'Could not load PDF');
@@ -191,7 +232,28 @@ export function DocumentViewerModal({
     return () => {
       cancelled = true;
     };
-  }, [file, isPdf]);
+  }, [file, isPdf, isWord, legacyDoc, previewVersion]);
+
+  /** Ends the running PDF analysis (if any) with its pages, or with an error. */
+  const finishExtract = (err?: Error) => {
+    const request = extractRequest.current;
+    if (!request) return;
+    clearTimeout(request.timeout);
+    extractRequest.current = null;
+    setExtractHtml(null);
+    if (err) request.reject(err);
+    else request.resolve(request.pages.filter(Boolean));
+  };
+  const finishExtractRef = useRef(finishExtract);
+  useEffect(() => {
+    finishExtractRef.current = finishExtract;
+  });
+
+  // a conversion still running when the file changes or the viewer closes is cancelled
+  useEffect(
+    () => () => finishExtractRef.current(new Error('PDF conversion was cancelled.')),
+    [file]
+  );
 
   if (!file) return null;
 
@@ -203,8 +265,89 @@ export function DocumentViewerModal({
       ext && !raw.toLowerCase().endsWith(ext.toLowerCase()) ? `${raw}${ext}` : raw;
     setTitle(next);
     setRenaming(false);
-    if (onSave) onSave(next);
-    else if (onRename) onRename(next);
+    if (onSave) {
+      onSave(next);
+      return;
+    }
+    if (next === file.name) return;
+    // Persist the new name on the saved-file record so it survives closing the viewer.
+    renameSavedFileByUri(file.uri, next)
+      .then(() => onRename?.(next))
+      .catch(() => Alert.alert('Rename failed', 'Could not rename this file.'));
+  };
+
+  /** Analyses every PDF page in a hidden WebView (layout, fonts, scanned pages) for PDF -> Word. */
+  const extractPdfPages = (base64: string): Promise<PdfPageModel[]> =>
+    new Promise((resolve, reject) => {
+      const run = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timeout = setTimeout(
+        () => finishExtractRef.current(new Error('PDF conversion timed out. Check your internet connection and retry.')),
+        180_000
+      );
+      extractRequest.current = { run, pages: [], resolve, reject, timeout };
+      setExtractHtml(buildPdfViewerHtml(base64, { extractRun: run }));
+    });
+
+  const handleExtractMessage = (event: WebViewMessageEvent) => {
+    let message: { type?: string; run?: string; index?: number; total?: number; page?: PdfPageModel; message?: string };
+    try {
+      message = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
+    }
+    const request = extractRequest.current;
+    if (!request || message.run !== request.run) return;
+    if (message.type === 'pdf-docx-page' && message.page && message.index !== undefined) {
+      request.pages[message.index] = message.page;
+      setConvertProgress(`Converting page ${message.index + 1} of ${message.total ?? '?'}...`);
+    } else if (message.type === 'pdf-docx-done') {
+      finishExtract();
+    } else if (message.type === 'pdf-error') {
+      finishExtract(new Error(message.message || 'Could not read this PDF.'));
+    }
+  };
+
+  const openTextEditor = async () => {
+    try {
+      setWordText(await readDocxText(file.uri));
+      setEditingText(true);
+    } catch (err: any) {
+      Alert.alert('Edit text', err?.message || 'Could not read the text of this document.');
+    }
+  };
+
+  const handleConvert = async () => {
+    if (onConvert) {
+      onConvert(convertTarget);
+      return;
+    }
+    setConverting(true);
+    setConvertProgress(null);
+    try {
+      let converted: SavedLocalFile;
+      if (convertTarget === 'WORD') {
+        if (file.previewUris?.length) {
+          converted = await convertScanToWord(file, file.previewUris);
+        } else {
+          const base64 = pdfBase64.current ?? (await readUriAsBase64(file.uri));
+          const pages = await extractPdfPages(base64);
+          setConvertProgress('Building Word document...');
+          converted = await convertPdfToWord(file, pages);
+        }
+      } else {
+        converted = await convertWordToPdf(file);
+      }
+      onConversionSaved?.(converted);
+      Alert.alert(
+        convertTarget === 'WORD' ? 'Converted to Word' : 'Converted to PDF',
+        `Saved as ${converted.name} in Files.`
+      );
+    } catch (err: any) {
+      Alert.alert('Conversion Failed', err?.message || `Could not convert ${file.name}.`);
+    } finally {
+      setConverting(false);
+      setConvertProgress(null);
+    }
   };
 
   return (
@@ -248,76 +391,129 @@ export function DocumentViewerModal({
 
         {/* File Preview Area */}
         <View style={styles.previewArea}>
-          {isImage ? (
+          {file.previewUris?.length ? (
+            <ScanPagesPreview uris={file.previewUris} />
+          ) : file.previewUri ? (
+            <Image source={{ uri: file.previewUri }} style={styles.image} resizeMode="contain" />
+          ) : isImage ? (
             <Image source={{ uri: file.uri }} style={styles.image} resizeMode="contain" />
-          ) : isPdf ? (
+          ) : isPdf || isWord ? (
             loading ? (
               <View style={styles.center}>
-                <ActivityIndicator size="large" color="#FFFFFF" />
+                <ActivityIndicator size="large" color={colors.primary} />
               </View>
-            ) : error || !pdfHtml ? (
+            ) : error ? (
               <View style={styles.center}>
                 <Ionicons name="alert-circle-outline" size={40} color="#94A3B8" />
-                <Text style={styles.fallbackText}>{error || 'Could not preview PDF'}</Text>
+                <Text style={styles.fallbackText}>{error}</Text>
               </View>
-            ) : (
-              <WebView source={{ html: pdfHtml }} style={styles.webview} originWhitelist={['*']} />
-            )
-          ) : isWord ? (
-            <View style={styles.wordEditorWrap}>
-              <TextInput
-                style={styles.wordEditor}
-                multiline
-                textAlignVertical="top"
-                value={wordText}
-                onChangeText={setWordText}
-                placeholder="Edit document text..."
-                placeholderTextColor={colors.textMuted}
+            ) : isWord && editingText ? (
+              <View style={styles.wordEditorWrap}>
+                <TextInput
+                  style={styles.wordEditor}
+                  multiline
+                  textAlignVertical="top"
+                  value={wordText}
+                  onChangeText={setWordText}
+                  placeholder="Edit document text..."
+                  placeholderTextColor={colors.textMuted}
+                />
+                <View style={styles.wordEditorActions}>
+                  <TouchableOpacity
+                    style={styles.wordCancelBtn}
+                    disabled={savingWord}
+                    onPress={() => setEditingText(false)}
+                  >
+                    <Text style={styles.wordCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.wordSaveBtn}
+                    disabled={savingWord}
+                    onPress={() => {
+                      Alert.alert(
+                        'Save text-only changes?',
+                        'Saving rewrites this document as plain text and removes its original formatting and images.',
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Save Changes',
+                            style: 'destructive',
+                            onPress: async () => {
+                              setSavingWord(true);
+                              try {
+                                await writeDocxText(file.uri, wordText);
+                                setEditingText(false);
+                                setLoading(true);
+                                setPreviewVersion((v) => v + 1);
+                                Alert.alert('Saved', 'Word document updated.');
+                              } catch (err: any) {
+                                Alert.alert('Save Failed', err?.message || 'Could not save changes.');
+                              } finally {
+                                setSavingWord(false);
+                              }
+                            },
+                          },
+                        ]
+                      );
+                    }}
+                  >
+                    <Text style={styles.wordSaveText}>
+                      {savingWord ? 'Saving...' : 'Save Changes'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (isPdf ? pdfHtml : docxHtml) ? (
+              <WebView
+                key={`${file.uri}-${previewVersion}`}
+                source={{ html: (isPdf ? pdfHtml : docxHtml) as string }}
+                style={styles.webview}
+                originWhitelist={['*']}
+                javaScriptEnabled
+                setSupportMultipleWindows={false}
               />
-              <TouchableOpacity
-                style={styles.wordSaveBtn}
-                disabled={savingWord}
-                onPress={async () => {
-                  setSavingWord(true);
-                  try {
-                    const escaped = wordText
-                      .split('\n')
-                      .map((line) => `<p>${line}</p>`)
-                      .join('\n');
-                    const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body>${escaped}</body></html>`;
-                    await FileSystem.writeAsStringAsync(file.uri, html, {
-                      encoding: FileSystem.EncodingType.UTF8,
-                    });
-                    Alert.alert('Saved', 'Word document updated.');
-                  } catch (err: any) {
-                    Alert.alert('Save Failed', err?.message || 'Could not save changes.');
-                  } finally {
-                    setSavingWord(false);
-                  }
-                }}
-              >
-                <Text style={styles.wordSaveText}>
-                  {savingWord ? 'Saving...' : 'Save Changes'}
-                </Text>
-              </TouchableOpacity>
-            </View>
+            ) : (
+              <View style={styles.center}>
+                <Ionicons name="alert-circle-outline" size={40} color="#94A3B8" />
+                <Text style={styles.fallbackText}>Could not preview this file.</Text>
+              </View>
+            )
           ) : (
             <View style={styles.center}>
               <Ionicons name="document-text-outline" size={48} color="#94A3B8" />
               <Text style={styles.fallbackText}>{file.name}</Text>
             </View>
           )}
+
+          {converting && convertProgress && (
+            <View style={styles.convertPill} pointerEvents="none">
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text style={styles.convertPillText}>{convertProgress}</Text>
+            </View>
+          )}
         </View>
+
+        {/* Hidden PDF analyser used by PDF -> Word */}
+        {extractHtml && (
+          <View style={styles.hiddenWorker} pointerEvents="none">
+            <WebView
+              source={{ html: extractHtml }}
+              originWhitelist={['*']}
+              javaScriptEnabled
+              onMessage={handleExtractMessage}
+            />
+          </View>
+        )}
 
         {/* Bottom Navbar: Add, Print, To Word / To PDF */}
         <View style={styles.bottomBar}>
-          <TouchableOpacity
-            style={styles.bottomItem}
-            onPress={onAdd || (() => Alert.alert('Add', 'Select a file to add.'))}
-          >
-            <Ionicons name="add-circle-outline" size={22} color={colors.textMuted} />
-            <Text style={styles.bottomLabel}>Add</Text>
-          </TouchableOpacity>
+          {/* Only offer actions the host screen actually implements. */}
+          {onAdd && (
+            <TouchableOpacity style={styles.bottomItem} onPress={onAdd}>
+              <Ionicons name="add-circle-outline" size={22} color={colors.textMuted} />
+              <Text style={styles.bottomLabel}>Add</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             style={styles.bottomItem}
@@ -345,38 +541,22 @@ export function DocumentViewerModal({
             <Text style={styles.bottomLabel}>Share</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.bottomItem}
-            disabled={converting}
-            onPress={async () => {
-              if (onConvert) {
-                onConvert(convertTarget);
-                return;
-              }
-              if (convertTarget === 'WORD') {
-                setConverting(true);
-                try {
-                  const wordFile = await convertPdfToWord(file);
-                  Alert.alert('Converted to Word', `Saved as ${wordFile.name} in Files.`);
-                } catch (err: any) {
-                  Alert.alert('Conversion Failed', err?.message || 'Could not convert PDF to Word.');
-                } finally {
-                  setConverting(false);
-                }
-              } else {
-                Alert.alert('To PDF', `Convert ${file.name} to PDF.`);
-              }
-            }}
-          >
-            {converting ? (
-              <ActivityIndicator size="small" color={colors.primary} />
-            ) : (
-              <Ionicons name="document-text-outline" size={22} color={colors.textMuted} />
-            )}
-            <Text style={styles.bottomLabel}>
-              {converting ? 'Converting...' : convertTarget === 'WORD' ? 'To Word' : 'To PDF'}
-            </Text>
-          </TouchableOpacity>
+          {(isPdf || (isWord && lower.endsWith('.docx'))) && (
+            <TouchableOpacity
+              style={styles.bottomItem}
+              disabled={converting || loading || (isPdf && !pdfHtml && !file.previewUris?.length)}
+              onPress={handleConvert}
+            >
+              {converting ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons name="document-text-outline" size={22} color={colors.textMuted} />
+              )}
+              <Text style={styles.bottomLabel}>
+                {converting ? 'Converting...' : convertTarget === 'WORD' ? 'To Word' : 'To PDF'}
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Three-Dots Options Menu */}
@@ -399,29 +579,44 @@ export function DocumentViewerModal({
                 <Text style={styles.menuText}>Rename</Text>
               </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  setMenuOpen(false);
-                  if (onReorder) onReorder();
-                  else Alert.alert('Reorder', 'Reorder pages.');
-                }}
-              >
-                <Ionicons name="swap-vertical-outline" size={18} color={colors.text} />
-                <Text style={styles.menuText}>Reorder</Text>
-              </TouchableOpacity>
+              {isWord && lower.endsWith('.docx') && !editingText && !error && (
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={() => {
+                    setMenuOpen(false);
+                    openTextEditor();
+                  }}
+                >
+                  <Ionicons name="create-outline" size={18} color={colors.text} />
+                  <Text style={styles.menuText}>Edit text</Text>
+                </TouchableOpacity>
+              )}
 
-              <TouchableOpacity
-                style={styles.menuItem}
-                onPress={() => {
-                  setMenuOpen(false);
-                  if (onMerge) onMerge();
-                  else Alert.alert('Merge File', 'Select another file to merge.');
-                }}
-              >
-                <Ionicons name="git-merge-outline" size={18} color={colors.text} />
-                <Text style={styles.menuText}>Merge File</Text>
-              </TouchableOpacity>
+              {onReorder && (
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={() => {
+                    setMenuOpen(false);
+                    onReorder();
+                  }}
+                >
+                  <Ionicons name="swap-vertical-outline" size={18} color={colors.text} />
+                  <Text style={styles.menuText}>Reorder</Text>
+                </TouchableOpacity>
+              )}
+
+              {onMerge && (
+                <TouchableOpacity
+                  style={styles.menuItem}
+                  onPress={() => {
+                    setMenuOpen(false);
+                    onMerge();
+                  }}
+                >
+                  <Ionicons name="git-merge-outline" size={18} color={colors.text} />
+                  <Text style={styles.menuText}>Merge File</Text>
+                </TouchableOpacity>
+              )}
             </Pressable>
           </Pressable>
         </Modal>
@@ -488,6 +683,40 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
   },
+  scanPreviewWrap: {
+    flex: 1,
+  },
+  scanPreviewScroll: {
+    flex: 1,
+  },
+  scanPreviewContent: {
+    padding: 12,
+    gap: 12,
+  },
+  scanPreviewPage: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 6,
+    overflow: 'hidden',
+    elevation: 2,
+  },
+  scanPreviewImage: {
+    width: '100%',
+  },
+  // same look as the badge in the PDF.js viewer
+  pageBadge: {
+    position: 'absolute',
+    top: 12,
+    right: 14,
+    backgroundColor: 'rgba(15, 23, 42, 0.8)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  pageBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   webview: {
     flex: 1,
   },
@@ -506,7 +735,51 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.text,
   },
+  wordEditorActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  wordCancelBtn: {
+    flex: 1,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    paddingVertical: spacing.md,
+    alignItems: 'center',
+  },
+  wordCancelText: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  convertPill: {
+    position: 'absolute',
+    bottom: spacing.md,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: 999,
+  },
+  convertPillText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  hiddenWorker: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    left: -10,
+    top: -10,
+    opacity: 0,
+  },
   wordSaveBtn: {
+    flex: 1,
     backgroundColor: colors.primary,
     borderRadius: radii.md,
     paddingVertical: spacing.md,
@@ -526,7 +799,7 @@ const styles = StyleSheet.create({
   },
   fallbackText: {
     fontSize: 15,
-    color: '#CBD5E1',
+    color: colors.textSecondary,
     textAlign: 'center',
   },
   bottomBar: {

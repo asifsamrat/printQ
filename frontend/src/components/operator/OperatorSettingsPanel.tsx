@@ -31,10 +31,16 @@ export function OperatorSettingsPanel({ station, onUpdated }: OperatorSettingsPa
       const updated = await updateStation(station.id, {
         name: name.trim(),
         address: address.trim(),
-        phone: phone.trim() || undefined,
-        description: description.trim() || undefined,
+        // Send empty strings so cleared fields are actually removed on the server.
+        phone: phone.trim(),
+        description: description.trim(),
       });
-      onUpdated(updated);
+      // The API omits cleared fields, so set them explicitly to overwrite stale values.
+      onUpdated({
+        ...updated,
+        phone: updated.phone ?? undefined,
+        description: updated.description ?? undefined,
+      });
       setFeedback("Station settings saved.");
     } catch (err: any) {
       setFeedback(err?.response?.data?.error || "Failed to update station settings.");

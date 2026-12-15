@@ -234,6 +234,8 @@ export default function CustomerDashboard() {
   function handleOpenFilePreview(f: File) {
     const url = URL.createObjectURL(f);
     window.open(url, "_blank", "noopener,noreferrer");
+    // Free the blob once the new tab has had time to load it.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
   // Handle sending the documents

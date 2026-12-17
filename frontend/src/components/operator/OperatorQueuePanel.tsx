@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Printer, Clock, Trash2, Mail, User } from "lucide-react";
 import { FileFormatIcon } from "../common/FileFormatIcon";
 import type { PrintJob } from "../../types/printJob";
+import { jobSearchFields, searchCustomers } from "../../utils/operatorSearch";
 
 interface OperatorQueuePanelProps {
   queue: PrintJob[];
@@ -26,19 +27,10 @@ export function OperatorQueuePanel({
 }: OperatorQueuePanelProps) {
   const [isScrolled, setIsScrolled] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
-    return queue.filter((job, idx) => {
-      if (!q) return true;
-      const serial = String(job.serial_number ?? idx + 1);
-      const userName = (job.user_name || "guest").toLowerCase();
-      const fileNames = [job.file_name, ...(job.file_names || [])]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return serial.includes(q) || userName.includes(q) || fileNames.includes(q);
-    });
-  }, [queue, searchQuery]);
+  const filtered = useMemo(
+    () => searchCustomers(queue, searchQuery, jobSearchFields),
+    [queue, searchQuery]
+  );
 
   return (
     <div className="flex flex-1 min-h-0 h-[calc(100vh-6.5rem)] lg:h-full flex-col overflow-hidden rounded-2xl bg-white">
@@ -65,7 +57,7 @@ export function OperatorQueuePanel({
 
       {filtered.length === 0 ? (
         <div className="mx-4 sm:mx-5 my-4 rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
-          {queue.length === 0 ? emptyMessage : "No matching jobs found."}
+          {queue.length === 0 ? emptyMessage : `No customers matching "${searchQuery.trim()}".`}
         </div>
       ) : (
         <div

@@ -78,7 +78,7 @@ export function OperatorNavbar({
 
         {/* Navbar Search Bar aligned to Middle UI right corner */}
         <div className="flex flex-1 justify-end lg:col-span-7">
-          {activeTab !== "pricing" && activeTab !== "summary" && (
+          {(activeTab === "queue" || activeTab === "emergency" || activeTab === "waiting") && (
             <div className="relative w-full max-w-xs sm:w-72 md:w-80">
               <Search
                 size={16}
@@ -90,8 +90,8 @@ export function OperatorNavbar({
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder={
                   activeTab === "waiting"
-                    ? "Search waiting #ID or name..."
-                    : "Search #ID, name, file..."
+                    ? "Search #ID, W-number, name, email, file..."
+                    : "Search #ID, name, email, file..."
                 }
                 className="h-11 w-full rounded-full border border-slate-200 bg-white pl-10 pr-9 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
               />

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Printer, Trash2, Mail, User } from "lucide-react";
 import { FileFormatIcon } from "../common/FileFormatIcon";
 import type { WaitingListEntry } from "../../types/operator";
+import { searchCustomers, waitingSearchFields } from "../../utils/operatorSearch";
 
 interface OperatorWaitingPanelProps {
   waitingList: WaitingListEntry[];
@@ -22,16 +23,10 @@ export function OperatorWaitingPanel({
 }: OperatorWaitingPanelProps) {
   const [isScrolled, setIsScrolled] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
-    if (!q) return waitingList;
-    return waitingList.filter((entry) => {
-      const waitNum = String(entry.waiting_number ?? "");
-      const serial = String(entry.serial_number ?? "");
-      const name = (entry.user_name || "guest").toLowerCase();
-      return waitNum.includes(q) || serial.includes(q) || name.includes(q);
-    });
-  }, [waitingList, searchQuery]);
+  const filtered = useMemo(
+    () => searchCustomers(waitingList, searchQuery, waitingSearchFields),
+    [waitingList, searchQuery]
+  );
 
   return (
     <div className="flex flex-1 min-h-0 h-[calc(100vh-6.5rem)] lg:h-full flex-col overflow-hidden rounded-2xl bg-white">
@@ -56,7 +51,7 @@ export function OperatorWaitingPanel({
         <div className="mx-4 sm:mx-5 my-4 rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
           {waitingList.length === 0
             ? "No customers currently in waiting list."
-            : `No waiting customers matching "${searchQuery}".`}
+            : `No waiting customers matching "${searchQuery.trim()}".`}
         </div>
       ) : (
         <div

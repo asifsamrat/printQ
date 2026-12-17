@@ -36,6 +36,7 @@ import {
 import type { OperatorStation, WaitingListEntry } from "../../types/operator";
 import type { PrintJob } from "../../types/printJob";
 import { usePrintQWebSocket, type WebSocketEvent } from "../../hooks/usePrintQWebSocket";
+import { jobSearchFields, searchCustomers, waitingSearchFields } from "../../utils/operatorSearch";
 
 export default function OperatorDashboardPage() {
   const { user, logout, switchRole } = useAuth();
@@ -300,31 +301,9 @@ export default function OperatorDashboardPage() {
 
   const selectedCurrentJob = useMemo(() => {
     if (activeTab === "waiting") {
-      // The first waiting customer, or the first search match, shows in the right panel.
-      const q = waitingSearchQuery.trim().toLowerCase().replace(/^#/, "");
-      const qNum = q.replace(/^w-/, "");
-      const matched = !q
-        ? waitingList[0]
-        : waitingList.find(
-          (entry) =>
-            String(entry.waiting_number ?? "") === qNum ||
-            String(entry.serial_number ?? "") === qNum
-        ) ||
-        waitingList.find((entry) => {
-          const waitNum = String(entry.waiting_number ?? "");
-          const serial = String(entry.serial_number ?? "");
-          const name = (entry.user_name || "guest").toLowerCase();
-          const fileNames = [entry.file_name, ...(entry.file_names || [])]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          return (
-            waitNum.includes(qNum) ||
-            serial.includes(qNum) ||
-            name.includes(q) ||
-            fileNames.includes(q)
-          );
-        });
+      // The first waiting customer, or the first search match, shows in the right panel
+      // (the same match the waiting list shows first).
+      const matched = searchCustomers(waitingList, waitingSearchQuery, waitingSearchFields)[0];
       if (!matched) return null;
       return {
         id: matched.print_job_id,
@@ -351,23 +330,9 @@ export default function OperatorDashboardPage() {
         ? queue.filter((j) => Boolean(j.is_urgent) || emergencyJobIds.includes(j.id))
         : queue.filter((j) => !j.is_urgent && !emergencyJobIds.includes(j.id));
 
-    const q = searchQuery.trim().toLowerCase().replace(/^#/, "");
-    if (q) {
-      const exactSerial = activeList.find(
-        (job, idx) => String(job.serial_number ?? idx + 1) === q
-      );
-      if (exactSerial) return exactSerial;
-      return (
-        activeList.find((job, idx) => {
-          const serial = String(job.serial_number ?? idx + 1);
-          const userName = (job.user_name || "guest").toLowerCase();
-          const fileNames = [job.file_name, ...(job.file_names || [])]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          return serial.includes(q) || userName.includes(q) || fileNames.includes(q);
-        }) || null
-      );
+    if (searchQuery.trim()) {
+      // The first match, i.e. the first customer the filtered list shows.
+      return searchCustomers(activeList, searchQuery, jobSearchFields)[0] || null;
     }
     return (
       activeList.find((j) => j.status === "PRINTING") ||

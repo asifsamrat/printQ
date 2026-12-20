@@ -11,6 +11,9 @@ type PrintStation struct {
 	IsOpen            bool      `json:"is_open"`
 	BwPricePerPage    float64   `json:"bw_price_per_page"`
 	ColorPricePerPage float64   `json:"color_price_per_page"`
+	// Station location (null until the operator sets it).
+	Latitude  *float64 `json:"latitude"`
+	Longitude *float64 `json:"longitude"`
 	CreatedBy         string    `json:"created_by"`
 	OwnerEmail  *string   `json:"owner_email,omitempty"`
 	OwnerName   *string   `json:"owner_name,omitempty"`
@@ -34,4 +37,8 @@ type UpdatePrintStationRequest struct {
 	IsOpen            *bool    `json:"is_open,omitempty"`
 	BwPricePerPage    *float64 `json:"bw_price_per_page,omitempty"`
 	ColorPricePerPage *float64 `json:"color_price_per_page,omitempty"`
+	// Latitude and longitude are set together; ClearLocation removes the location.
+	Latitude      *float64 `json:"latitude,omitempty"`
+	Longitude     *float64 `json:"longitude,omitempty"`
+	ClearLocation bool     `json:"clear_location,omitempty"`
 }

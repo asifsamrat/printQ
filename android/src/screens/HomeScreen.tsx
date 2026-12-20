@@ -19,6 +19,8 @@ import { MY_JOBS_PAGE_LIMIT, getJobTracking, getMyJobs } from '../api/printJobs'
 import { JobCard } from '../components/JobCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { DocumentViewerModal } from '../components/DocumentViewerModal';
+import { jobFilesSummary } from '../utils/jobFiles';
+import { scanWithNativeScanner } from '../utils/nativeScanner';
 import { DocumentScannerModal } from '../components/DocumentScannerModal';
 import { PdfThumbnail } from '../components/PdfThumbnail';
 import {
@@ -107,8 +109,24 @@ export function HomeScreen({ navigation }: Props) {
     }, [loadRecent])
   );
 
-  const handleScanDocument = () => {
-    setScannerOpen(true);
+  const handleScanned = (saved: SavedLocalFile) => {
+    setSavedFiles((prev) => [saved, ...prev]);
+    setImportedFile({
+      uri: saved.uri,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      previewUri: saved.previewUri,
+      previewUris: saved.previewUris,
+    });
+  };
+
+  // Google's ML Kit scanner first; the built-in scanner when this phone has no ML Kit.
+  const handleScanDocument = async () => {
+    const result = await scanWithNativeScanner().catch(
+      () => ({ status: 'unavailable' }) as const
+    );
+    if (result.status === 'saved') handleScanned(result.file);
+    else if (result.status === 'unavailable') setScannerOpen(true);
   };
 
   const activeQueueJobs = recentJobs.filter(
@@ -319,14 +337,19 @@ export function HomeScreen({ navigation }: Props) {
               <View style={styles.queueList}>
                 {activeQueueJobs.map((job) => {
                   const isWaiting = job.waiting_number != null;
-                  const livePos = isWaiting
+                  // The same number the station and My Jobs show.
+                  const serial = isWaiting
                     ? `W${job.waiting_number}`
-                    : job.queue_position != null
-                      ? `${job.queue_position}`
-                      : job.serial_number != null
-                        ? `${job.serial_number}`
-                        : '—';
-                  const tickColor = isWaiting ? '#FBBF24' : '#34D399';
+                    : job.serial_number != null
+                      ? `${job.serial_number}`
+                      : '—';
+                  const { name: firstFile, more } = jobFilesSummary(job);
+                  const subtitle = [
+                    job.station_name,
+                    more > 0 ? `+${more} more ${more === 1 ? 'file' : 'files'}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join('  ·  ');
 
                   return (
                     <TouchableOpacity
@@ -341,22 +364,25 @@ export function HomeScreen({ navigation }: Props) {
                           isWaiting ? styles.dialCircleWaiting : styles.dialCircleActive,
                         ]}
                       >
-                        <View style={[styles.tickTop, { backgroundColor: tickColor }]} />
-                        <View style={[styles.tickBottom, { backgroundColor: tickColor }]} />
-                        <View style={[styles.tickLeft, { backgroundColor: tickColor }]} />
-                        <View style={[styles.tickRight, { backgroundColor: tickColor }]} />
                         <Text
                           style={[
                             styles.dialNumber,
                             { color: isWaiting ? '#B45309' : colors.primaryDark },
                           ]}
                         >
-                          {livePos}
+                          {serial}
                         </Text>
                       </View>
-                      <Text style={styles.queueFileName} numberOfLines={1}>
-                        {job.file_name || job.file_names?.[0] || 'Document'}
-                      </Text>
+                      <View style={styles.queueInfo}>
+                        <Text style={styles.queueFileName} numberOfLines={1} ellipsizeMode="middle">
+                          {firstFile}
+                        </Text>
+                        {Boolean(subtitle) && (
+                          <Text style={styles.queueSubtitle} numberOfLines={1}>
+                            {subtitle}
+                          </Text>
+                        )}
+                      </View>
                       <StatusBadge status={job.status} />
                     </TouchableOpacity>
                   );
@@ -472,16 +498,7 @@ export function HomeScreen({ navigation }: Props) {
       <DocumentScannerModal
         visible={scannerOpen}
         onClose={() => setScannerOpen(false)}
-        onScanned={(saved) => {
-          setSavedFiles((prev) => [saved, ...prev]);
-          setImportedFile({
-            uri: saved.uri,
-            name: saved.name,
-            mimeType: saved.mimeType,
-            previewUri: saved.previewUri,
-            previewUris: saved.previewUris,
-          });
-        }}
+        onScanned={handleScanned}
       />
     </View>
   );
@@ -595,49 +612,29 @@ const styles = StyleSheet.create({
   },
   dialCircleActive: {
     borderColor: colors.primary,
-    backgroundColor: '#ECFDF5',
+    backgroundColor: '#FFFFFF',
   },
   dialCircleWaiting: {
     borderColor: '#F59E0B',
-    backgroundColor: '#FFFBEB',
-  },
-  tickTop: {
-    position: 'absolute',
-    top: 3,
-    width: 2,
-    height: 3,
-    borderRadius: 1,
-  },
-  tickBottom: {
-    position: 'absolute',
-    bottom: 3,
-    width: 2,
-    height: 3,
-    borderRadius: 1,
-  },
-  tickLeft: {
-    position: 'absolute',
-    left: 3,
-    width: 3,
-    height: 2,
-    borderRadius: 1,
-  },
-  tickRight: {
-    position: 'absolute',
-    right: 3,
-    width: 3,
-    height: 2,
-    borderRadius: 1,
+    backgroundColor: '#FFFFFF',
   },
   dialNumber: {
     fontSize: 15,
     fontWeight: '900',
   },
-  queueFileName: {
+  queueInfo: {
     flex: 1,
+    minWidth: 0,
+  },
+  queueFileName: {
     fontSize: 14,
     fontWeight: '600',
     color: colors.text,
+  },
+  queueSubtitle: {
+    marginTop: 2,
+    fontSize: 12,
+    color: colors.textMuted,
   },
   queueEmpty: {
     backgroundColor: colors.surface,

@@ -34,8 +34,10 @@ import {
   upsertLocalJob,
 } from '../utils/localJobs';
 import { saveLocalFile } from '../utils/savedFiles';
+import { JobFileEntry, PreviewableFile, jobFileEntries, resolveJobFile } from '../utils/jobFiles';
+import { DocumentViewerModal } from '../components/DocumentViewerModal';
 import { useAuth } from '../context/AuthContext';
-import { colors, radii, spacing, typography } from '../theme/theme';
+import { colors, radii, spacing } from '../theme/theme';
 import { PrintJobTracking } from '../types/api';
 import { RootStackParamList } from '../navigation/types';
 
@@ -96,6 +98,21 @@ export function MyJobsScreen({ navigation }: Props) {
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [clearingAll, setClearingAll] = useState(false);
   const menuBtnRefs = useRef<Record<string, any>>({});
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
+  const [openingFileKey, setOpeningFileKey] = useState<string | null>(null);
+
+  // Opens a sent file in the viewer (downloaded from the server, or the copy on this phone).
+  const openJobFile = async (entry: JobFileEntry, key: string) => {
+    if (openingFileKey) return;
+    setOpeningFileKey(key);
+    try {
+      setPreviewFile(await resolveJobFile(entry));
+    } catch (err: any) {
+      Alert.alert('Cannot open file', err?.message || 'Please try again.');
+    } finally {
+      setOpeningFileKey(null);
+    }
+  };
 
   const openJobMenu = (job: PrintJobTracking) => {
     const ref = menuBtnRefs.current[job.id];
@@ -343,28 +360,18 @@ export function MyJobsScreen({ navigation }: Props) {
       job.status === 'PRINTING' ||
       job.status === 'OWNER_ABSENT';
 
-    const fileNamesList =
-      job.file_names && job.file_names.length > 0
-        ? job.file_names
-        : job.file_name
-          ? [job.file_name]
-          : [`Document #${idx + 1}`];
+    const fileEntries: JobFileEntry[] = jobFileEntries(job);
+    const fileList: JobFileEntry[] =
+      fileEntries.length > 0 ? fileEntries : [{ name: `Document #${idx + 1}` }];
 
-    const isStationOffline = job.station_is_open === false;
-    const isNotDeliveredOffline = isStationOffline && job.status === 'QUEUED';
-
+    // The same number the station shows for this customer (W… in the waiting queue),
+    // whether the station is online or not.
     const liveSerial =
       job.waiting_number != null
         ? `W${job.waiting_number}`
-        : isCompletedList || job.status === 'COMPLETED'
-          ? job.serial_number != null
-            ? `${job.serial_number}`
-            : '—'
-          : job.queue_position != null
-            ? `${job.queue_position}`
-            : job.serial_number != null
-              ? `${job.serial_number}`
-              : '—';
+        : job.serial_number != null
+          ? `${job.serial_number}`
+          : '—';
 
     const jobId = job.serial_number != null ? `${job.serial_number}` : '—';
     const timestamp = formatJobTimestamp(job.created_at);
@@ -395,13 +402,13 @@ export function MyJobsScreen({ navigation }: Props) {
                 </Text>
                 {jobId !== '—' && (
                   <View style={styles.idPill}>
-                    <Text style={styles.idPillText}>id:{jobId}</Text>
+                    <Text style={styles.idPillText}>ID: {jobId}</Text>
                   </View>
                 )}
               </View>
               {Boolean(job.station_email) && (
                 <View style={styles.stationEmailRow}>
-                  <Ionicons name="mail-outline" size={12} color="#000000" />
+                  <Ionicons name="mail-outline" size={12} color={colors.textMuted} />
                   <Text style={styles.stationEmailText} numberOfLines={1}>
                     {job.station_email}
                   </Text>
@@ -454,17 +461,32 @@ export function MyJobsScreen({ navigation }: Props) {
         {isExpanded && (
           <View style={styles.detailsBody}>
             <View style={styles.fileList}>
-              {fileNamesList.map((fName, fIdx) => {
-                const badge = getFileBadge(fName);
+              {fileList.map((entry, fIdx) => {
+                const badge = getFileBadge(entry.name);
+                const key = `${job.id}-f-${fIdx}`;
+                const opening = openingFileKey === key;
+                const canOpen = fileEntries.length > 0;
                 return (
-                  <View key={`${job.id}-f-${fIdx}`} style={styles.fileItem}>
+                  <TouchableOpacity
+                    key={key}
+                    style={[styles.fileItem, opening && styles.fileItemOpening]}
+                    onPress={() => openJobFile(entry, key)}
+                    disabled={!canOpen || Boolean(openingFileKey)}
+                    activeOpacity={0.6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Preview ${entry.name}`}
+                  >
                     <View style={[styles.fileIconBox, { backgroundColor: badge.bg }]}>
-                      <Ionicons name={badge.icon} size={14} color={badge.color} />
+                      {opening ? (
+                        <ActivityIndicator size="small" color={badge.color} />
+                      ) : (
+                        <Ionicons name={badge.icon} size={14} color={badge.color} />
+                      )}
                     </View>
-                    <Text style={styles.fileNameText} numberOfLines={1}>
-                      {fName}
+                    <Text style={styles.fileNameText} numberOfLines={1} ellipsizeMode="middle">
+                      {entry.name}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 );
               })}
             </View>
@@ -486,28 +508,18 @@ export function MyJobsScreen({ navigation }: Props) {
           </View>
         )}
 
-        {/* Bottom Serial Dial or Offline Notice (for active jobs) */}
+        {/* Bottom serial dial, or a notice for removed / failed jobs (active jobs only) */}
         {!isCompletedList && (
           <View style={styles.dialSection}>
             {job.status === 'CANCELLED' || job.status === 'FAILED' ? (
-              <View style={[styles.offlineBox, styles.cancelledBox]}>
-                <View style={styles.offlineTitleRow}>
+              <View style={styles.noticeBox}>
+                <View style={styles.noticeTitleRow}>
                   <Ionicons name="close-circle-outline" size={15} color="#B91C1C" />
-                  <Text style={[styles.offlineTitle, styles.cancelledTitle]}>
+                  <Text style={styles.noticeTitle}>
                     {job.status === 'FAILED' ? 'Print failed' : 'Removed by station'}
                   </Text>
                 </View>
-                <Text style={[styles.offlineSub, styles.cancelledSub]}>
-                  Use Resend to queue it again
-                </Text>
-              </View>
-            ) : isNotDeliveredOffline ? (
-              <View style={styles.offlineBox}>
-                <View style={styles.offlineTitleRow}>
-                  <Ionicons name="time-outline" size={15} color="#B45309" />
-                  <Text style={styles.offlineTitle}>Not delivered yet</Text>
-                </View>
-                <Text style={styles.offlineSub}>Station is currently offline</Text>
+                <Text style={styles.noticeSub}>Use Resend to queue it again</Text>
               </View>
             ) : (
               <View style={styles.dialWrapper}>
@@ -517,30 +529,6 @@ export function MyJobsScreen({ navigation }: Props) {
                     isWaiting ? styles.dialCircleWaiting : styles.dialCircleActive,
                   ]}
                 >
-                  <View
-                    style={[
-                      styles.tickTop,
-                      { backgroundColor: isWaiting ? '#FBBF24' : '#34D399' },
-                    ]}
-                  />
-                  <View
-                    style={[
-                      styles.tickBottom,
-                      { backgroundColor: isWaiting ? '#FBBF24' : '#34D399' },
-                    ]}
-                  />
-                  <View
-                    style={[
-                      styles.tickLeft,
-                      { backgroundColor: isWaiting ? '#FBBF24' : '#34D399' },
-                    ]}
-                  />
-                  <View
-                    style={[
-                      styles.tickRight,
-                      { backgroundColor: isWaiting ? '#FBBF24' : '#34D399' },
-                    ]}
-                  />
                   <Text
                     style={[
                       styles.dialNumber,
@@ -640,7 +628,7 @@ export function MyJobsScreen({ navigation }: Props) {
                   >
                     <Ionicons name="trash-outline" size={13} color="#DC2626" />
                     <Text style={styles.clearAllText}>
-                      {clearingAll ? 'Clearing...' : 'All Clear'}
+                      {clearingAll ? 'Clearing...' : 'Clear all'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -674,7 +662,7 @@ export function MyJobsScreen({ navigation }: Props) {
                   >
                     <Ionicons name="trash-outline" size={13} color="#DC2626" />
                     <Text style={styles.clearAllText}>
-                      {clearingAll ? 'Clearing...' : 'All Clear'}
+                      {clearingAll ? 'Clearing...' : 'Clear all'}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -738,6 +726,8 @@ export function MyJobsScreen({ navigation }: Props) {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <DocumentViewerModal file={previewFile} onClose={() => setPreviewFile(null)} />
     </View>
   );
 }
@@ -869,8 +859,8 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   jobCardActive: {
-    backgroundColor: '#F7FEF9',
-    borderColor: '#A7F3D0',
+    backgroundColor: '#FFFFFF',
+    borderColor: colors.border,
   },
   jobCardCompleted: {
     backgroundColor: '#FFFFFF',
@@ -913,7 +903,7 @@ const styles = StyleSheet.create({
   stationName: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#000000',
+    color: colors.text,
     maxWidth: '75%',
   },
   stationEmailRow: {
@@ -925,7 +915,7 @@ const styles = StyleSheet.create({
   stationEmailText: {
     fontSize: 11,
     fontWeight: '500',
-    color: '#000000',
+    color: colors.textSecondary,
     flex: 1,
   },
   idPill: {
@@ -974,7 +964,16 @@ const styles = StyleSheet.create({
   fileItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  fileItemOpening: {
+    borderColor: colors.primary,
   },
   fileIconBox: {
     width: 24,
@@ -1017,40 +1016,30 @@ const styles = StyleSheet.create({
     borderTopColor: '#F1F5F9',
     alignItems: 'center',
   },
-  offlineBox: {
+  noticeBox: {
     width: '100%',
-    backgroundColor: '#FFFBEB',
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: '#FDE68A',
+    borderColor: '#FECACA',
     borderRadius: radii.md,
     paddingVertical: 10,
     paddingHorizontal: 14,
     alignItems: 'center',
   },
-  offlineTitleRow: {
+  noticeTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  offlineTitle: {
+  noticeTitle: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#B45309',
-  },
-  offlineSub: {
-    fontSize: 11,
-    color: '#D97706',
-    marginTop: 2,
-  },
-  cancelledBox: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-  },
-  cancelledTitle: {
     color: '#B91C1C',
   },
-  cancelledSub: {
-    color: '#DC2626',
+  noticeSub: {
+    fontSize: 11,
+    color: colors.danger,
+    marginTop: 2,
   },
   dialWrapper: {
     alignItems: 'center',
@@ -1066,39 +1055,11 @@ const styles = StyleSheet.create({
   },
   dialCircleActive: {
     borderColor: colors.primary,
-    backgroundColor: '#ECFDF5',
+    backgroundColor: '#FFFFFF',
   },
   dialCircleWaiting: {
     borderColor: '#F59E0B',
-    backgroundColor: '#FFFBEB',
-  },
-  tickTop: {
-    position: 'absolute',
-    top: 4,
-    width: 2,
-    height: 4,
-    borderRadius: 1,
-  },
-  tickBottom: {
-    position: 'absolute',
-    bottom: 4,
-    width: 2,
-    height: 4,
-    borderRadius: 1,
-  },
-  tickLeft: {
-    position: 'absolute',
-    left: 4,
-    width: 4,
-    height: 2,
-    borderRadius: 1,
-  },
-  tickRight: {
-    position: 'absolute',
-    right: 4,
-    width: 4,
-    height: 2,
-    borderRadius: 1,
+    backgroundColor: '#FFFFFF',
   },
   dialNumber: {
     fontSize: 20,

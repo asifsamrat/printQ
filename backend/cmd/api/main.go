@@ -40,9 +40,8 @@ func main() {
 	notificationRepo := repository.NewNotificationRepository(db)
 	wsTicketRepo := repository.NewWebSocketTicketRepository(db)
 
-	// WebSocket Hub
+	// WebSocket Hub (started below, once the services that react to it exist)
 	hub := ws.NewHub()
-	go hub.Run()
 
 	// Storage Service
 	fileStorageService := service.NewFileStorageService(cfg.StoragePath)
@@ -54,6 +53,10 @@ func main() {
 	printJobService := service.NewPrintJobService(queueRepo, stationRepo, stationOperatorRepo, fileStorageService, hub)
 	notificationService := service.NewNotificationService(notificationRepo)
 	wsTicketService := service.NewWebSocketTicketService(wsTicketRepo)
+
+	// A station shows as open to customers only while its operator dashboard is online.
+	hub.SetStationPresenceHandler(stationService.StationPresenceChanged)
+	go hub.Run()
 
 	// Restart queue serial numbers from 1 every new day.
 	go printJobService.RunDailyRollover(context.Background())

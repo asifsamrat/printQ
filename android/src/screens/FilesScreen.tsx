@@ -23,6 +23,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { zipSync } from 'fflate';
 import { DocumentViewerModal } from '../components/DocumentViewerModal';
 import { DocumentScannerModal } from '../components/DocumentScannerModal';
+import { scanWithNativeScanner } from '../utils/nativeScanner';
 import { PdfThumbnail } from '../components/PdfThumbnail';
 import { decodeBase64, encodeBase64, readUriAsBase64 } from '../utils/base64';
 import {
@@ -141,8 +142,24 @@ export function FilesScreen({ navigation }: Props) {
     }, [loadFiles])
   );
 
-  const handleScanDocument = () => {
-    setScannerOpen(true);
+  const handleScanned = (saved: SavedLocalFile) => {
+    setFiles((prev) => [toFileEntry(saved), ...prev]);
+    setPreviewFile({
+      uri: saved.uri,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      previewUri: saved.previewUri,
+      previewUris: saved.previewUris,
+    });
+  };
+
+  // Google's ML Kit scanner first; the built-in scanner when this phone has no ML Kit.
+  const handleScanDocument = async () => {
+    const result = await scanWithNativeScanner().catch(
+      () => ({ status: 'unavailable' }) as const
+    );
+    if (result.status === 'saved') handleScanned(result.file);
+    else if (result.status === 'unavailable') setScannerOpen(true);
   };
 
   const handleImportFile = async () => {
@@ -594,16 +611,7 @@ export function FilesScreen({ navigation }: Props) {
       <DocumentScannerModal
         visible={scannerOpen}
         onClose={() => setScannerOpen(false)}
-        onScanned={(saved) => {
-          setFiles((prev) => [toFileEntry(saved), ...prev]);
-          setPreviewFile({
-            uri: saved.uri,
-            name: saved.name,
-            mimeType: saved.mimeType,
-            previewUri: saved.previewUri,
-            previewUris: saved.previewUris,
-          });
-        }}
+        onScanned={handleScanned}
       />
 
       <Modal

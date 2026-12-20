@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme/theme';
+import { readUriAsBase64 } from '../utils/base64';
 
 function buildThumbHtml(base64Data: string): string {
   return `<!DOCTYPE html>
@@ -49,20 +50,7 @@ export function PdfThumbnail({
 
   useEffect(() => {
     let cancelled = false;
-    fetch(uri)
-      .then((res) => res.blob())
-      .then(
-        (blob) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const result = reader.result as string;
-              resolve(result.split(',')[1] || '');
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          })
-      )
+    readUriAsBase64(uri)
       .then((base64) => {
         if (!cancelled && base64) setHtml(buildThumbHtml(base64));
       })

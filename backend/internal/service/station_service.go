@@ -30,6 +30,13 @@ func NewStationService(
 	}
 }
 
+// stationOpenForCustomers is what customers see as "open": the operator has the station
+// switched on AND its operator dashboard is online (connected live). A station whose operator
+// closed the dashboard or lost connection shows as closed.
+func stationOpenForCustomers(hub *ws.Hub, stationID string, isOpen bool) bool {
+	return isOpen && hub != nil && hub.IsStationOnline(stationID)
+}
+
 func broadcastStationUpdated(hub *ws.Hub, station *model.PrintStation) {
 	if hub == nil || station == nil {
 		return
@@ -38,10 +45,21 @@ func broadcastStationUpdated(hub *ws.Hub, station *model.PrintStation) {
 		Type: model.EventStationUpdated,
 		Data: map[string]any{
 			"station_id": station.ID,
-			"is_open":    station.IsOpen,
+			"is_open":    stationOpenForCustomers(hub, station.ID, station.IsOpen),
+			"is_online":  hub.IsStationOnline(station.ID),
 			"name":       station.Name,
 		},
 	})
+}
+
+// StationPresenceChanged tells every client that a station's operator dashboard came online
+// or went offline, so station lists update their open/closed status at once.
+func (s *StationService) StationPresenceChanged(stationID string, _ bool) {
+	station, err := s.repo.FindByID(context.Background(), stationID)
+	if err != nil {
+		return
+	}
+	broadcastStationUpdated(s.hub, station)
 }
 
 func createUserDefaultStation(
@@ -121,14 +139,26 @@ func (s *StationService) GetByID(
 	id string,
 ) (*model.PrintStation, error) {
 
-	return s.repo.FindByID(ctx, id)
+	station, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	station.IsOpen = stationOpenForCustomers(s.hub, station.ID, station.IsOpen)
+	return station, nil
 }
 
 func (s *StationService) GetAll(
 	ctx context.Context,
 ) ([]model.PrintStation, error) {
 
-	return s.repo.FindAll(ctx)
+	stations, err := s.repo.FindAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range stations {
+		stations[i].IsOpen = stationOpenForCustomers(s.hub, stations[i].ID, stations[i].IsOpen)
+	}
+	return stations, nil
 }
 
 // optionalTrimmed returns nil for blank input so the column is cleared.
@@ -185,6 +215,18 @@ func (s *StationService) Update(
 
 	if req.ColorPricePerPage != nil && *req.ColorPricePerPage >= 0 {
 		station.ColorPricePerPage = *req.ColorPricePerPage
+	}
+
+	if req.ClearLocation {
+		station.Latitude, station.Longitude = nil, nil
+	} else if req.Latitude != nil || req.Longitude != nil {
+		if req.Latitude == nil || req.Longitude == nil {
+			return nil, errors.New("latitude and longitude must be set together")
+		}
+		if *req.Latitude < -90 || *req.Latitude > 90 || *req.Longitude < -180 || *req.Longitude > 180 {
+			return nil, errors.New("invalid station location")
+		}
+		station.Latitude, station.Longitude = req.Latitude, req.Longitude
 	}
 
 	if err := s.repo.Update(ctx, station); err != nil {

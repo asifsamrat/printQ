@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.printq.app'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.printqdocumentscanner"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // Google's document scanner UI (edge detection, auto-capture, crop, filters, cleanup).
+  // Runs through Google Play services, so it adds almost nothing to the APK.
+  implementation 'com.google.android.gms:play-services-mlkit-document-scanner:16.0.0'
+}

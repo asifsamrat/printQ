@@ -51,6 +51,8 @@ func (r *StationOperatorRepository) ListAssignedStations(
 			ps.is_open,
 			ps.bw_price_per_page,
 			ps.color_price_per_page,
+			ps.latitude,
+			ps.longitude,
 			ps.created_by,
 			ps.created_at,
 			ps.updated_at
@@ -78,6 +80,8 @@ func (r *StationOperatorRepository) ListAssignedStations(
 			&s.IsOpen,
 			&s.BwPricePerPage,
 			&s.ColorPricePerPage,
+			&s.Latitude,
+			&s.Longitude,
 			&s.CreatedBy,
 			&s.CreatedAt,
 			&s.UpdatedAt,

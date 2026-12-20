@@ -82,6 +82,8 @@ func (r *StationRepository) FindByID(
 			ps.is_open,
 			ps.bw_price_per_page,
 			ps.color_price_per_page,
+			ps.latitude,
+			ps.longitude,
 			ps.created_by,
 			u.email AS owner_email,
 			u.name AS owner_name,
@@ -103,6 +105,8 @@ func (r *StationRepository) FindByID(
 		&station.IsOpen,
 		&station.BwPricePerPage,
 		&station.ColorPricePerPage,
+		&station.Latitude,
+		&station.Longitude,
 		&station.CreatedBy,
 		&station.OwnerEmail,
 		&station.OwnerName,
@@ -135,6 +139,8 @@ func (r *StationRepository) FindAll(
 			ps.is_open,
 			ps.bw_price_per_page,
 			ps.color_price_per_page,
+			ps.latitude,
+			ps.longitude,
 			ps.created_by,
 			u.email AS owner_email,
 			u.name AS owner_name,
@@ -166,6 +172,8 @@ func (r *StationRepository) FindAll(
 			&station.IsOpen,
 			&station.BwPricePerPage,
 			&station.ColorPricePerPage,
+			&station.Latitude,
+			&station.Longitude,
 			&station.CreatedBy,
 			&station.OwnerEmail,
 			&station.OwnerName,
@@ -202,8 +210,10 @@ func (r *StationRepository) Update(
 			is_open = $5,
 			bw_price_per_page = $6,
 			color_price_per_page = $7,
+			latitude = $8,
+			longitude = $9,
 			updated_at = NOW()
-		WHERE id = $8
+		WHERE id = $10
 		RETURNING updated_at
 	`
 
@@ -217,6 +227,8 @@ func (r *StationRepository) Update(
 		station.IsOpen,
 		station.BwPricePerPage,
 		station.ColorPricePerPage,
+		station.Latitude,
+		station.Longitude,
 		station.ID,
 	).Scan(&station.UpdatedAt)
 

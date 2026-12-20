@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  KeyboardAvoidingView,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,10 +21,13 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DocumentViewerModal } from '../components/DocumentViewerModal';
+import { displayFileName } from '../utils/jobFiles';
 import { createPrintJob, PickedFile } from '../api/printJobs';
 import { addLocalNotification, upsertLocalJob } from '../utils/localJobs';
-import { saveLocalFile } from '../utils/savedFiles';
+import { getSavedFiles, saveLocalFile, SavedLocalFile } from '../utils/savedFiles';
 import { useAuth } from '../context/AuthContext';
 import { colors, radii, spacing } from '../theme/theme';
 import { ColorMode, PaperSize } from '../types/api';
@@ -33,9 +37,20 @@ type Props = NativeStackScreenProps<RootStackParamList, 'CreateJob'>;
 
 const PAPER_SIZES: PaperSize[] = ['A4', 'A3', 'A5', 'LETTER', 'LEGAL'];
 
+// Where "Choose" / "Add more files" picks from: files already saved in this app (scans,
+// imports, earlier uploads) or the phone's own storage.
+type FileSource = 'app' | 'device';
+
+const FILE_SOURCES: { value: FileSource; label: string }[] = [
+  { value: 'app', label: 'This App' },
+  { value: 'device', label: 'This Device' },
+];
+
 export function CreateJobScreen({ route, navigation }: Props) {
   const { station } = route.params;
   const { user, guestName, hasBackendSession, addGuestJobId } = useAuth();
+  const headerHeight = useHeaderHeight();
+  const insets = useSafeAreaInsets();
 
   const [files, setFiles] = useState<PickedFile[]>(route.params.files || []);
   const [copiesText, setCopiesText] = useState('1');
@@ -49,6 +64,10 @@ export function CreateJobScreen({ route, navigation }: Props) {
   const [previewFile, setPreviewFile] = useState<PickedFile | null>(null);
   const [anchor, setAnchor] = useState({ x: 0, y: 0, width: 120, height: 44 });
   const [submitting, setSubmitting] = useState(false);
+  const [fileSource, setFileSource] = useState<FileSource>('app');
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+  const [appFiles, setAppFiles] = useState<SavedLocalFile[] | null>(null);
+  const [appSelection, setAppSelection] = useState<Set<string>>(new Set());
 
   const copiesRef = useRef<any>(null);
   const colorRef = useRef<any>(null);
@@ -61,7 +80,46 @@ export function CreateJobScreen({ route, navigation }: Props) {
     });
   };
 
-  const pickFiles = async () => {
+  const pickFiles = () => (fileSource === 'app' ? openAppPicker() : pickDeviceFiles());
+
+  const openAppPicker = async () => {
+    setAppSelection(new Set());
+    setAppFiles(null);
+    setAppPickerOpen(true);
+    const saved = await getSavedFiles();
+    setAppFiles([...saved].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
+  };
+
+  const toggleAppFile = (id: string) => {
+    setAppSelection((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const attachAppFiles = () => {
+    const chosen = (appFiles || []).filter((f) => appSelection.has(f.id));
+    setFiles((prev) => {
+      const attached = new Set(prev.map((f) => f.uri));
+      return [
+        ...prev,
+        ...chosen
+          .filter((f) => !attached.has(f.uri))
+          .map((f) => ({ uri: f.uri, name: f.name, mimeType: f.mimeType })),
+      ];
+    });
+    setAppPickerOpen(false);
+  };
+
+  const browseDeviceInstead = () => {
+    setAppPickerOpen(false);
+    setFileSource('device');
+    pickDeviceFiles();
+  };
+
+  const pickDeviceFiles = async () => {
     const result = await DocumentPicker.getDocumentAsync({
       multiple: true,
       copyToCacheDirectory: true,
@@ -69,7 +127,7 @@ export function CreateJobScreen({ route, navigation }: Props) {
     if (!result.canceled && result.assets) {
       const picked = result.assets.map((a) => ({
         uri: a.uri,
-        name: a.name,
+        name: displayFileName(a.name),
         mimeType: a.mimeType,
       }));
       setFiles((prev) => [...prev, ...picked]);
@@ -132,8 +190,10 @@ export function CreateJobScreen({ route, navigation }: Props) {
       });
 
       // Persist sent files & job snapshot locally so they remain accessible offline
+      // Files picked from this app are already saved; only keep a copy of device files.
+      const alreadySaved = new Set((await getSavedFiles()).map((f) => f.uri));
       await Promise.all(
-        files.map((f) =>
+        files.filter((f) => !alreadySaved.has(f.uri)).map((f) =>
           saveLocalFile({ uri: f.uri, name: f.name, mimeType: f.mimeType }).catch(() => null)
         )
       );
@@ -148,6 +208,7 @@ export function CreateJobScreen({ route, navigation }: Props) {
           station_is_open: station.is_open,
           file_name: fileNames[0],
           file_names: fileNames,
+          files: job.files,
           serial_number: job.serial_number,
           status: job.status || 'QUEUED',
           copies,
@@ -178,197 +239,241 @@ export function CreateJobScreen({ route, navigation }: Props) {
   };
 
   return (
-    <ScrollView
+    // The form fills the screen without scrolling; the Attached Document area takes the spare
+    // height. Android apps are edge-to-edge, so the window no longer shrinks for the keyboard:
+    // the KeyboardAvoidingView does it, shrinking the document area so the message box and the
+    // button stay above the keyboard.
+    <KeyboardAvoidingView
       style={styles.container}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
+      behavior="padding"
+      keyboardVerticalOffset={headerHeight}
     >
-      {/* To: Station Profile */}
-      <View style={styles.partyCard}>
-        <Text style={styles.partyTag}>To</Text>
-        <View style={styles.partyRow}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarInitial}>
-              {station.name?.trim().charAt(0).toUpperCase() || 'P'}
-            </Text>
-          </View>
-          <View style={styles.partyInfo}>
-            <Text style={styles.partyName}>{station.name}</Text>
-            <Text style={styles.partySub} numberOfLines={1}>
-              {station.address}
-            </Text>
+      <View
+        style={[
+          styles.content,
+          // Keep the button clear of the system navigation bar / gesture area.
+          { paddingBottom: styles.content.paddingBottom + insets.bottom },
+        ]}
+      >
+        {/* To: Station Profile */}
+        <View style={styles.partyCard}>
+          <Text style={styles.partyTag}>To</Text>
+          <View style={styles.partyRow}>
+            <View style={styles.avatar}>
+              <Text style={styles.avatarInitial}>
+                {station.name?.trim().charAt(0).toUpperCase() || 'P'}
+              </Text>
+            </View>
+            <View style={styles.partyInfo}>
+              <Text style={styles.partyName}>{station.name}</Text>
+              <Text style={styles.partySub} numberOfLines={1}>
+                {station.address}
+              </Text>
+            </View>
           </View>
         </View>
-      </View>
 
-      {/* Attached Document */}
-      <Text style={styles.sectionLabel}>Attached Document</Text>
-      {files.length === 0 ? (
-        <TouchableOpacity style={styles.uploadBtn} onPress={pickFiles}>
-          <Ionicons name="cloud-upload-outline" size={26} color={colors.primary} />
-          <Text style={styles.uploadBtnText}>Choose PDF, Document or Image</Text>
-        </TouchableOpacity>
-      ) : (
-        <>
-          <ScrollView
-            style={files.length > 3 ? styles.filesScroll : undefined}
-            nestedScrollEnabled
-          >
-            {files.map((file, idx) => {
-              const icon = getFileIcon(file);
-              return (
-                <TouchableOpacity
-                  key={`${file.uri}-${idx}`}
-                  style={styles.fileRow}
-                  onPress={() => handlePreviewFile(file)}
-                  activeOpacity={0.75}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Preview ${file.name}`}
-                >
-                  <Ionicons name={icon.name} size={20} color={icon.color} />
-                  <Text style={styles.fileName} numberOfLines={1}>
-                    {file.name}
-                  </Text>
+        {/* Attached Document: takes the spare height; its file list scrolls inside it */}
+        <View style={[styles.section, styles.attachSection]}>
+          <View style={styles.attachHeader}>
+            <Text style={[styles.sectionLabel, styles.attachLabel]}>Attached Document</Text>
+            <View style={styles.sourceToggle} accessibilityRole="radiogroup">
+              {FILE_SOURCES.map((opt) => {
+                const active = fileSource === opt.value;
+                return (
                   <TouchableOpacity
-                    onPress={() => removeFile(idx)}
-                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove ${file.name}`}
+                    key={opt.value}
+                    style={[styles.sourceOption, active && styles.sourceOptionActive]}
+                    onPress={() => setFileSource(opt.value)}
+                    activeOpacity={0.8}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`Choose files from ${opt.label}`}
                   >
-                    <Ionicons name="close-circle" size={20} color={colors.textMuted} />
+                    <Text style={[styles.sourceText, active && styles.sourceTextActive]}>
+                      {opt.label}
+                    </Text>
                   </TouchableOpacity>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-          <TouchableOpacity style={styles.addMoreBtn} onPress={pickFiles}>
-            <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-            <Text style={styles.addMoreText}>Add more files</Text>
-          </TouchableOpacity>
-        </>
-      )}
-
-      {/* Copies, Color, Paper Size */}
-      <View style={styles.gridRow}>
-        <View style={styles.colCopies}>
-          <Text style={styles.gridTitle}>Copies</Text>
-          {customCopies ? (
-            <View ref={copiesRef} style={styles.customCopiesWrap}>
-              <TextInput
-                style={styles.customCopiesInput}
-                keyboardType="number-pad"
-                value={copiesText}
-                onChangeText={(t) => setCopiesText(t.replace(/[^0-9]/g, ''))}
-                placeholder="1"
-                placeholderTextColor={colors.textMuted}
-                autoFocus
-              />
-              <TouchableOpacity onPress={() => openDropdown('copies', copiesRef)} hitSlop={6}>
-                <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
-              </TouchableOpacity>
+                );
+              })}
             </View>
-          ) : (
-            <TouchableOpacity
-              ref={copiesRef as any}
-              style={styles.gridSelect}
-              onPress={() => openDropdown('copies', copiesRef)}
-              activeOpacity={0.75}
-            >
-              <Text style={styles.gridSelectText}>{copiesText || '1'}</Text>
-              <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
+          </View>
+          {files.length === 0 ? (
+            <TouchableOpacity style={styles.uploadBtn} onPress={pickFiles}>
+              <Ionicons
+                name={fileSource === 'app' ? 'folder-open-outline' : 'cloud-upload-outline'}
+                size={26}
+                color={colors.primary}
+              />
+              <Text style={styles.uploadBtnText}>
+                {fileSource === 'app' ? 'Choose from files in this app' : 'Choose PDF, Document or Image'}
+              </Text>
             </TouchableOpacity>
+          ) : (
+            <>
+              <ScrollView style={styles.filesList} keyboardShouldPersistTaps="handled">
+                {files.map((file, idx) => {
+                  const icon = getFileIcon(file);
+                  return (
+                    <TouchableOpacity
+                      key={`${file.uri}-${idx}`}
+                      style={styles.fileRow}
+                      onPress={() => handlePreviewFile(file)}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Preview ${file.name}`}
+                    >
+                      <Ionicons name={icon.name} size={20} color={icon.color} />
+                      <Text style={styles.fileName} numberOfLines={1}>
+                        {file.name}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => removeFile(idx)}
+                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${file.name}`}
+                      >
+                        <Ionicons name="close-circle" size={20} color={colors.textMuted} />
+                      </TouchableOpacity>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+              <TouchableOpacity style={styles.addMoreBtn} onPress={pickFiles}>
+                <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
+                <Text style={styles.addMoreText}>Add more files</Text>
+              </TouchableOpacity>
+            </>
           )}
         </View>
 
-        <View style={styles.colColor}>
-          <Text style={styles.gridTitle}>Color</Text>
-          <TouchableOpacity
-            ref={colorRef as any}
-            style={styles.gridSelect}
-            onPress={() => openDropdown('color', colorRef)}
-            activeOpacity={0.75}
-          >
-            <Text style={styles.gridSelectText}>
-              {colorMode === 'COLOR' ? 'Color' : 'B&W'}
-            </Text>
-            <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
-          </TouchableOpacity>
+        {/* Print Settings: Copies, Color, Paper Size, Double-sided, Urgent */}
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel}>Print Settings</Text>
+          <View style={styles.gridRow}>
+            <View style={styles.colCopies}>
+              <Text style={styles.gridTitle}>Copies</Text>
+              {customCopies ? (
+                <View ref={copiesRef} style={styles.customCopiesWrap}>
+                  <TextInput
+                    style={styles.customCopiesInput}
+                    keyboardType="number-pad"
+                    value={copiesText}
+                    onChangeText={(t) => setCopiesText(t.replace(/[^0-9]/g, ''))}
+                    placeholder="1"
+                    placeholderTextColor={colors.textMuted}
+                    autoFocus
+                  />
+                  <TouchableOpacity onPress={() => openDropdown('copies', copiesRef)} hitSlop={6}>
+                    <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  ref={copiesRef as any}
+                  style={styles.gridSelect}
+                  onPress={() => openDropdown('copies', copiesRef)}
+                  activeOpacity={0.75}
+                >
+                  <Text style={styles.gridSelectText}>{copiesText || '1'}</Text>
+                  <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <View style={styles.colColor}>
+              <Text style={styles.gridTitle}>Color</Text>
+              <TouchableOpacity
+                ref={colorRef as any}
+                style={styles.gridSelect}
+                onPress={() => openDropdown('color', colorRef)}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.gridSelectText}>
+                  {colorMode === 'COLOR' ? 'Color' : 'B&W'}
+                </Text>
+                <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.colPaper}>
+              <Text style={styles.gridTitle}>Paper Size</Text>
+              <TouchableOpacity
+                ref={paperRef as any}
+                style={styles.gridSelect}
+                onPress={() => openDropdown('paper', paperRef)}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.gridSelectText}>{paperSize}</Text>
+                <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Radio Buttons for Double-sided & Urgent */}
+          <View style={styles.radioGroupRow}>
+            <TouchableOpacity
+              style={styles.radioRow}
+              onPress={() => setDoubleSided((v) => !v)}
+              activeOpacity={0.75}
+              accessibilityRole="checkbox"
+              accessibilityLabel="Double-sided printing"
+              accessibilityState={{ checked: doubleSided }}
+            >
+              <View style={[styles.radioOuter, doubleSided && styles.radioOuterActive]}>
+                {doubleSided && <View style={styles.radioInner} />}
+              </View>
+              <Text style={styles.radioLabel}>Double-sided</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.radioRow, isUrgent && styles.radioRowUrgentActive]}
+              onPress={() => setIsUrgent((v) => !v)}
+              activeOpacity={0.75}
+              accessibilityRole="checkbox"
+              accessibilityLabel="Mark print job as urgent"
+              accessibilityState={{ checked: isUrgent }}
+            >
+              <View style={[styles.radioOuter, isUrgent && styles.radioOuterUrgentActive]}>
+                {isUrgent && <View style={styles.radioInnerUrgent} />}
+              </View>
+              <Text style={[styles.radioLabel, isUrgent && styles.radioLabelUrgentActive]}>
+                Urgent
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        <View style={styles.colPaper}>
-          <Text style={styles.gridTitle}>Paper Size</Text>
-          <TouchableOpacity
-            ref={paperRef as any}
-            style={styles.gridSelect}
-            onPress={() => openDropdown('paper', paperRef)}
-            activeOpacity={0.75}
-          >
-            <Text style={styles.gridSelectText}>{paperSize}</Text>
-            <Ionicons name="chevron-down" size={15} color={colors.textSecondary} />
-          </TouchableOpacity>
+        {/* Message (Optional) */}
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel}>Message (Optional)</Text>
+          <TextInput
+            style={styles.textArea}
+            placeholder="Add any print instructions..."
+            placeholderTextColor={colors.textMuted}
+            multiline
+            numberOfLines={3}
+            textAlignVertical="top"
+            value={message}
+            onChangeText={setMessage}
+          />
         </View>
-      </View>
-
-      {/* Radio Buttons for Double-sided & Urgent */}
-      <View style={styles.radioGroupRow}>
-        <TouchableOpacity
-          style={styles.radioRow}
-          onPress={() => setDoubleSided((v) => !v)}
-          activeOpacity={0.75}
-          accessibilityRole="checkbox"
-          accessibilityLabel="Double-sided printing"
-          accessibilityState={{ checked: doubleSided }}
-        >
-          <View style={[styles.radioOuter, doubleSided && styles.radioOuterActive]}>
-            {doubleSided && <View style={styles.radioInner} />}
-          </View>
-          <Text style={styles.radioLabel}>Double-sided</Text>
-        </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.radioRow, isUrgent && styles.radioRowUrgentActive]}
-          onPress={() => setIsUrgent((v) => !v)}
-          activeOpacity={0.75}
-          accessibilityRole="checkbox"
-          accessibilityLabel="Mark print job as urgent"
-          accessibilityState={{ checked: isUrgent }}
+          style={[styles.submitBtn, submitting && styles.submitBtnDisabled]}
+          onPress={handleSubmit}
+          disabled={submitting}
+          accessibilityRole="button"
+          accessibilityLabel="Send print job to queue"
+          accessibilityState={{ disabled: submitting, busy: submitting }}
         >
-          <View style={[styles.radioOuter, isUrgent && styles.radioOuterUrgentActive]}>
-            {isUrgent && <View style={styles.radioInnerUrgent} />}
-          </View>
-          <Text style={[styles.radioLabel, isUrgent && styles.radioLabelUrgentActive]}>
-            Urgent
-          </Text>
+          {submitting ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.submitText}>Send to Queue</Text>
+          )}
         </TouchableOpacity>
       </View>
-
-      {/* Message (Optional) */}
-      <Text style={styles.sectionLabel}>Message (Optional)</Text>
-      <TextInput
-        style={styles.textArea}
-        placeholder="Add any print instructions..."
-        placeholderTextColor={colors.textMuted}
-        multiline
-        numberOfLines={3}
-        textAlignVertical="top"
-        value={message}
-        onChangeText={setMessage}
-      />
-
-      <TouchableOpacity
-        style={[styles.submitBtn, submitting && styles.submitBtnDisabled]}
-        onPress={handleSubmit}
-        disabled={submitting}
-        accessibilityRole="button"
-        accessibilityLabel="Send print job to queue"
-        accessibilityState={{ disabled: submitting, busy: submitting }}
-      >
-        {submitting ? (
-          <ActivityIndicator color="#FFFFFF" />
-        ) : (
-          <Text style={styles.submitText}>Send to Queue</Text>
-        )}
-      </TouchableOpacity>
 
       <Modal
         visible={dropdown !== null}
@@ -475,6 +580,91 @@ export function CreateJobScreen({ route, navigation }: Props) {
         </Pressable>
       </Modal>
 
+      <Modal
+        visible={appPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAppPickerOpen(false)}
+      >
+        <Pressable style={styles.sheetBackdrop} onPress={() => setAppPickerOpen(false)}>
+          <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Files in this app</Text>
+              <TouchableOpacity
+                onPress={() => setAppPickerOpen(false)}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+              >
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {appFiles === null ? (
+              <ActivityIndicator color={colors.primary} style={styles.sheetLoading} />
+            ) : appFiles.length === 0 ? (
+              <View style={styles.sheetEmpty}>
+                <Ionicons name="folder-open-outline" size={36} color={colors.textMuted} />
+                <Text style={styles.sheetEmptyText}>
+                  No files saved in this app yet. Scan or import one in Files, or pick from your
+                  device.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView style={styles.sheetList}>
+                {appFiles.map((f) => {
+                  const icon = getFileIcon(f);
+                  const checked = appSelection.has(f.id);
+                  const alreadyAttached = files.some((a) => a.uri === f.uri);
+                  return (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[styles.sheetRow, checked && styles.sheetRowActive]}
+                      onPress={() => !alreadyAttached && toggleAppFile(f.id)}
+                      disabled={alreadyAttached}
+                      activeOpacity={0.75}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: checked || alreadyAttached, disabled: alreadyAttached }}
+                      accessibilityLabel={f.name}
+                    >
+                      <Ionicons name={icon.name} size={20} color={icon.color} />
+                      <View style={styles.sheetRowInfo}>
+                        <Text style={styles.fileName} numberOfLines={1}>
+                          {f.name}
+                        </Text>
+                        {alreadyAttached && <Text style={styles.sheetRowSub}>Already attached</Text>}
+                      </View>
+                      <Ionicons
+                        name={checked || alreadyAttached ? 'checkbox' : 'square-outline'}
+                        size={22}
+                        color={alreadyAttached ? colors.textMuted : checked ? colors.primary : colors.textMuted}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+
+            <View style={styles.sheetActions}>
+              <TouchableOpacity style={styles.sheetSecondaryBtn} onPress={browseDeviceInstead}>
+                <Ionicons name="phone-portrait-outline" size={16} color={colors.primary} />
+                <Text style={styles.sheetSecondaryText}>This Device</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.sheetPrimaryBtn, appSelection.size === 0 && styles.submitBtnDisabled]}
+                onPress={attachAppFiles}
+                disabled={appSelection.size === 0}
+              >
+                <Text style={styles.sheetPrimaryText}>
+                  Attach{appSelection.size > 0 ? ` (${appSelection.size})` : ''}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <DocumentViewerModal
         file={previewFile}
         onClose={() => setPreviewFile(null)}
@@ -483,7 +673,7 @@ export function CreateJobScreen({ route, navigation }: Props) {
           pickFiles();
         }}
       />
-    </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -493,8 +683,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
-    paddingBottom: 40,
+    flex: 1,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+  },
+  section: {
+    marginBottom: spacing.lg + 2,
+  },
+  attachSection: {
+    // Everything else keeps its natural height; this section gets the rest of the screen and
+    // shrinks (down to a usable minimum) when the keyboard is open.
+    flex: 1,
+    minHeight: 120,
   },
   partyCard: {
     backgroundColor: colors.surface,
@@ -502,14 +703,15 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
-    marginBottom: spacing.sm,
+    marginBottom: spacing.lg + 2,
   },
   partyTag: {
     fontSize: 11,
     fontWeight: '700',
     color: colors.textMuted,
     textTransform: 'uppercase',
-    marginBottom: spacing.xs,
+    letterSpacing: 0.6,
+    marginBottom: spacing.sm,
   },
   partyRow: {
     flexDirection: 'row',
@@ -533,21 +735,169 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   partyName: {
-    fontSize: 15,
+    fontSize: 16,
+    lineHeight: 22,
     fontWeight: '600',
     color: colors.text,
   },
   partySub: {
-    fontSize: 12,
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.textSecondary,
     marginTop: 2,
   },
   sectionLabel: {
-    fontSize: 13,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: colors.text,
+    marginBottom: spacing.md,
+  },
+  attachHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  attachLabel: {
+    marginTop: 0,
+    marginBottom: 0,
+    flexShrink: 1,
+  },
+  sourceToggle: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 999,
+    padding: 3,
+  },
+  sourceOption: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  sourceOptionActive: {
+    backgroundColor: colors.surface,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 2,
+  },
+  sourceText: {
+    fontSize: 12,
     fontWeight: '600',
     color: colors.textSecondary,
+  },
+  sourceTextActive: {
+    color: colors.primary,
+    fontWeight: '700',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radii.lg,
+    borderTopRightRadius: radii.lg,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.lg,
+    maxHeight: '75%',
+  },
+  sheetHandle: {
+    alignSelf: 'center',
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    marginTop: spacing.sm,
     marginBottom: spacing.sm,
-    marginTop: spacing.md,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  sheetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  sheetLoading: {
+    marginVertical: spacing.xl,
+  },
+  sheetEmpty: {
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.md,
+  },
+  sheetEmptyText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.textSecondary,
+    textAlign: 'center',
+  },
+  sheetList: {
+    flexGrow: 0,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginTop: spacing.sm,
+  },
+  sheetRowActive: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primaryLight,
+  },
+  sheetRowInfo: {
+    flex: 1,
+  },
+  sheetRowSub: {
+    fontSize: 11,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  sheetActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.lg,
+  },
+  sheetSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    paddingVertical: spacing.md,
+  },
+  sheetSecondaryText: {
+    color: colors.primary,
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  sheetPrimaryBtn: {
+    flex: 1.4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radii.md,
+    backgroundColor: colors.primary,
+    paddingVertical: spacing.md,
+  },
+  sheetPrimaryText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 14,
   },
   uploadBtn: {
     flexDirection: 'column',
@@ -556,8 +906,10 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     backgroundColor: colors.primaryLight,
     borderRadius: radii.md,
-    minHeight: 112,
-    paddingVertical: spacing.lg,
+    // Fills the whole Attached Document area.
+    flex: 1,
+    minHeight: 72,
+    paddingVertical: spacing.md,
     borderWidth: 1,
     borderColor: colors.primary,
     borderStyle: 'dashed',
@@ -566,6 +918,7 @@ const styles = StyleSheet.create({
     color: colors.primaryDark,
     fontWeight: '600',
     fontSize: 14,
+    lineHeight: 20,
   },
   addMoreBtn: {
     flexDirection: 'row',
@@ -575,7 +928,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderRadius: radii.md,
     paddingVertical: spacing.md,
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
     borderWidth: 1,
     borderColor: colors.primary,
     borderStyle: 'dashed',
@@ -585,8 +938,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 13,
   },
-  filesScroll: {
-    maxHeight: 168,
+  filesList: {
+    // Natural height while the files fit; past that it shrinks to the free space and scrolls.
+    flexGrow: 0,
+    flexShrink: 1,
   },
   fileRow: {
     flexDirection: 'row',
@@ -595,25 +950,26 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     padding: spacing.md,
     borderRadius: radii.md,
-    marginTop: spacing.sm,
+    marginBottom: spacing.sm,
     borderWidth: 1,
     borderColor: colors.border,
   },
   fileName: {
     flex: 1,
     fontSize: 14,
+    lineHeight: 20,
     color: colors.text,
   },
   gridRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
-    marginTop: spacing.md,
+    gap: spacing.sm + 2,
   },
   gridTitle: {
     fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
     color: colors.textSecondary,
-    marginBottom: spacing.xs,
+    marginBottom: spacing.sm - 2,
   },
   colCopies: {
     flex: 0.8,
@@ -671,7 +1027,7 @@ const styles = StyleSheet.create({
   },
   radioGroupRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    gap: spacing.sm + 2,
     marginTop: spacing.lg,
   },
   radioRow: {
@@ -731,8 +1087,10 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radii.md,
     padding: spacing.md,
-    minHeight: 84,
+    minHeight: 76,
+    maxHeight: 120,
     fontSize: 14,
+    lineHeight: 20,
     color: colors.text,
   },
   submitBtn: {
@@ -740,7 +1098,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     paddingVertical: spacing.lg,
     alignItems: 'center',
-    marginTop: spacing.xl,
+    marginTop: spacing.xs,
   },
   submitBtnDisabled: {
     opacity: 0.7,

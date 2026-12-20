@@ -25,6 +25,9 @@ export interface PrintStation {
   is_open: boolean;
   bw_price_per_page?: number;
   color_price_per_page?: number;
+  /** Station location; null until its operator sets it. */
+  latitude?: number | null;
+  longitude?: number | null;
   created_by: string;
   owner_email?: string;
   owner_name?: string;

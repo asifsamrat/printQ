@@ -219,7 +219,7 @@ func (s *PrintJobService) CreateJobWithFiles(
 		savedPaths = append(savedPaths, fullPath)
 
 		files = append(files, &model.PrintJobFile{
-			OriginalName:   fh.Filename,
+			OriginalName:   cleanUploadName(fh.Filename),
 			StoredFilename: storedName,
 			StoragePath:    fullPath,
 			MimeType:       canonicalMIME,
@@ -423,10 +423,20 @@ func (s *PrintJobService) GetTracking(
 	jobID string,
 	userID string,
 ) (*model.PrintJobTrackingResponse, error) {
+	var (
+		tracking *model.PrintJobTrackingResponse
+		err      error
+	)
 	if userID != "" {
-		return s.queueRepo.GetTrackingByID(ctx, jobID, userID)
+		tracking, err = s.queueRepo.GetTrackingByID(ctx, jobID, userID)
+	} else {
+		tracking, err = s.queueRepo.GetTrackingByIDPublic(ctx, jobID)
 	}
-	return s.queueRepo.GetTrackingByIDPublic(ctx, jobID)
+	if err != nil || tracking == nil {
+		return tracking, err
+	}
+	tracking.StationIsOpen = stationOpenForCustomers(s.hub, tracking.StationID, tracking.StationIsOpen)
+	return tracking, nil
 }
 
 func (s *PrintJobService) ClaimJobs(
@@ -466,7 +476,14 @@ func (s *PrintJobService) GetMyJobs(
 	if offset < 0 {
 		offset = 0
 	}
-	return s.queueRepo.GetUserJobs(ctx, userID, limit, offset)
+	jobs, err := s.queueRepo.GetUserJobs(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	for i := range jobs {
+		jobs[i].StationIsOpen = stationOpenForCustomers(s.hub, jobs[i].StationID, jobs[i].StationIsOpen)
+	}
+	return jobs, nil
 }
 
 func (s *PrintJobService) AddFilesToJob(
@@ -515,7 +532,7 @@ func (s *PrintJobService) AddFilesToJob(
 		savedPaths = append(savedPaths, fullPath)
 
 		files = append(files, &model.PrintJobFile{
-			OriginalName:   fh.Filename,
+			OriginalName:   cleanUploadName(fh.Filename),
 			StoredFilename: storedName,
 			StoragePath:    fullPath,
 			MimeType:       canonicalMIME,

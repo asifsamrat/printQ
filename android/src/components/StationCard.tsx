@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { cardShadow, colors, radii, spacing, typography } from '../theme/theme';
+import { colors, radii, spacing } from '../theme/theme';
 import { PrintStation } from '../types/api';
 
 interface StationCardProps {
@@ -9,150 +9,186 @@ interface StationCardProps {
   onPress: () => void;
   isSaved?: boolean;
   onToggleSave?: () => void;
+  /** e.g. "1.2 km from you" or "Near you", when both locations are known. */
+  distance?: string | null;
+  /** Shows the map button at the bottom right (only for stations with a location). */
+  onOpenMap?: () => void;
 }
 
-export function StationCard({ station, onPress, isSaved, onToggleSave }: StationCardProps) {
+// A steady colour per station, so stations are told apart at a glance.
+const AVATAR_COLORS = ['#059669', '#2563EB', '#7C3AED', '#DB2777', '#EA580C', '#0891B2', '#4F46E5', '#CA8A04'];
+
+function avatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+}
+
+export function StationCard({
+  station,
+  onPress,
+  isSaved,
+  onToggleSave,
+  distance,
+  onOpenMap,
+}: StationCardProps) {
+  const open = station.is_open;
+  const initial = station.name?.trim().charAt(0).toUpperCase() || 'P';
+
   return (
-    <View style={styles.card}>
-      <View style={styles.mainRow}>
-        <View style={styles.stationAvatar}>
-          <Text style={styles.stationAvatarText}>
-            {station.name?.trim().charAt(0).toUpperCase() || 'P'}
-          </Text>
-        </View>
-
-        <View style={styles.infoCol}>
-          <View style={styles.topRow}>
-            <Text style={[typography.subtitle, styles.name]} numberOfLines={1}>
-              {station.name}
-            </Text>
-            {onToggleSave && (
-              <TouchableOpacity
-                onPress={onToggleSave}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  isSaved ? `Remove ${station.name} from saved stations` : `Save ${station.name}`
-                }
-                accessibilityState={{ selected: Boolean(isSaved) }}
-              >
-                <Ionicons
-                  name={isSaved ? 'bookmark' : 'bookmark-outline'}
-                  size={20}
-                  color={isSaved ? colors.primary : colors.textMuted}
-                />
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <View style={styles.metaRow}>
-            <Ionicons name="mail-outline" size={15} color={colors.textSecondary} />
-            <Text style={styles.address} numberOfLines={2}>
-              {station.address}
-            </Text>
-          </View>
-        </View>
+    <TouchableOpacity
+      style={[styles.card, !open && styles.cardClosed]}
+      onPress={onPress}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityLabel={`${station.name}, ${open ? 'open' : 'closed'}. Send a file`}
+    >
+      <View style={[styles.avatar, { backgroundColor: avatarColor(station.id || station.name) }, !open && styles.avatarClosed]}>
+        <Text style={styles.avatarText}>{initial}</Text>
+        <View style={[styles.statusDot, { backgroundColor: open ? colors.success : '#A1A1AA' }]} />
       </View>
 
-      {station.is_open && (
-        <View style={styles.footer}>
-          <TouchableOpacity
-            style={styles.sendBtn}
-            onPress={onPress}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={`Send file to ${station.name}`}
-          >
-            <Ionicons name="send" size={14} color="#FFFFFF" />
-            <Text style={styles.cta}>Send File</Text>
-          </TouchableOpacity>
+      <View style={styles.info}>
+        <Text style={styles.name} numberOfLines={1}>
+          {station.name}
+        </Text>
+        <View style={styles.line}>
+          <Ionicons name="mail-outline" size={13} color={colors.textMuted} />
+          <Text style={styles.email} numberOfLines={1}>
+            {station.address}
+          </Text>
         </View>
-      )}
-    </View>
+        <Text style={styles.meta} numberOfLines={1}>
+          <Text style={open ? styles.open : styles.closed}>{open ? 'Open' : 'Closed'}</Text>
+          {distance ? <Text style={styles.distance}>{`  ·  ${distance}`}</Text> : null}
+        </Text>
+      </View>
+
+      <View style={styles.actions}>
+        {onToggleSave ? (
+          <TouchableOpacity
+            onPress={onToggleSave}
+            style={styles.iconBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={isSaved ? `Remove ${station.name} from saved stations` : `Save ${station.name}`}
+            accessibilityState={{ selected: Boolean(isSaved) }}
+          >
+            <Ionicons
+              name={isSaved ? 'bookmark' : 'bookmark-outline'}
+              size={19}
+              color={isSaved ? colors.primary : colors.textMuted}
+            />
+          </TouchableOpacity>
+        ) : (
+          <View />
+        )}
+        {onOpenMap && (
+          <TouchableOpacity
+            onPress={onOpenMap}
+            style={styles.iconBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Directions to ${station.name} in Google Maps`}
+          >
+            <Ionicons name="location" size={21} color={colors.primary} />
+          </TouchableOpacity>
+        )}
+      </View>
+    </TouchableOpacity>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    padding: spacing.lg,
-    marginBottom: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    ...cardShadow,
-  },
-  mainRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
+    backgroundColor: colors.background,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.md + 2,
+    paddingLeft: spacing.md + 2,
+    paddingRight: spacing.sm + 2,
+    marginBottom: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
-  stationAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.primary,
+  cardClosed: {
+    backgroundColor: colors.surface,
+  },
+  avatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stationAvatarText: {
+  avatarClosed: {
+    opacity: 0.45,
+  },
+  avatarText: {
     fontSize: 18,
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  infoCol: {
-    flex: 1,
+  statusDot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: colors.background,
   },
-  topRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: spacing.sm,
+  info: {
+    flex: 1,
+    minWidth: 0,
   },
   name: {
-    flex: 1,
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '700',
+    color: colors.text,
   },
-  statusPill: {
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: spacing.xs,
-    borderRadius: radii.full,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  metaRow: {
+  line: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
+    gap: 5,
+    marginTop: 2,
   },
-  address: {
+  email: {
     flex: 1,
     fontSize: 13,
+    lineHeight: 18,
     color: colors.textSecondary,
   },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    marginTop: spacing.md,
-    paddingTop: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.surfaceMuted,
+  meta: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 3,
+    color: colors.textMuted,
   },
-  sendBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.primary,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs + 3,
-    borderRadius: radii.md,
-  },
-  cta: {
-    fontSize: 13,
+  open: {
+    color: colors.success,
     fontWeight: '700',
-    color: '#FFFFFF',
+  },
+  closed: {
+    color: colors.textMuted,
+    fontWeight: '700',
+  },
+  actions: {
+    alignSelf: 'stretch',
+    justifyContent: 'space-between',
+  },
+  distance: {
+    color: colors.text,
+    fontWeight: '600',
+  },
+  iconBtn: {
+    width: 32,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

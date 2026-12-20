@@ -1,12 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Image,
-  LayoutChangeEvent,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -29,6 +26,7 @@ import {
   writeDocxText,
 } from '../utils/documentConverter';
 import { PdfPageModel, buildPdfViewerHtml } from '../utils/pdfViewerHtml';
+import { buildImagesViewerHtml } from '../utils/zoomScript';
 
 export interface ViewerFile {
   uri: string;
@@ -59,87 +57,101 @@ interface PdfExtractRequest {
   timeout: ReturnType<typeof setTimeout>;
 }
 
-/** A4 portrait, used until a page image reports its real size. */
-const DEFAULT_PAGE_ASPECT = 210 / 297;
+function imageMime(uri: string): string {
+  const lower = uri.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
+}
 
-/** One scanned page, sized to its own aspect ratio like a rendered PDF page. */
-function ScanPreviewPage({
-  uri,
-  onLayout,
-}: {
-  uri: string;
-  onLayout: (e: LayoutChangeEvent) => void;
-}) {
-  const [aspect, setAspect] = useState(DEFAULT_PAGE_ASPECT);
+/**
+ * An image, or scanned pages in a column, in a WebView so they can be pinch- and
+ * double-tap-zoomed (React Native's Image cannot zoom on Android). Local files load straight
+ * from disk (large scans would overflow an inline copy); a page that still fails to load is
+ * retried as an inline data: URL.
+ */
+function ZoomableImagesPreview({ uris }: { uris: string[] }) {
+  const [sources, setSources] = useState<string[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const inlined = useRef<Set<number>>(new Set());
+  const key = uris.join('|');
+
   useEffect(() => {
     let alive = true;
-    Image.getSize(
-      uri,
-      (w, h) => {
-        if (alive && w > 0 && h > 0) setAspect(w / h);
-      },
-      () => undefined
-    );
+    inlined.current = new Set();
+    Promise.all(
+      uris.map(async (uri, i) => {
+        if (uri.startsWith('file://')) return uri;
+        inlined.current.add(i);
+        return `data:${imageMime(uri)};base64,${await readUriAsBase64(uri)}`;
+      })
+    )
+      .then((list) => {
+        if (alive) setSources(list);
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
     return () => {
       alive = false;
     };
-  }, [uri]);
-  return (
-    <View style={styles.scanPreviewPage} onLayout={onLayout}>
-      <Image source={{ uri }} style={[styles.scanPreviewImage, { aspectRatio: aspect }]} resizeMode="contain" />
-    </View>
-  );
-}
+    // `key` stands for the uris' contents.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
 
-/** Scanned pages in a scrolling column with a floating "Page x / n" badge, matching the PDF viewer. */
-function ScanPagesPreview({ uris }: { uris: string[] }) {
-  const [current, setCurrent] = useState(1);
-  const pageTops = useRef<number[]>([]);
-  const pageHeights = useRef<number[]>([]);
-  const viewportH = useRef(0);
-  const total = uris.length;
+  const html = useMemo(() => (sources ? buildImagesViewerHtml(sources) : null), [sources]);
 
-  const updateCurrent = (scrollY: number) => {
-    const mid = scrollY + viewportH.current / 2;
-    let page = 1;
-    for (let i = 0; i < total; i++) {
-      const top = pageTops.current[i];
-      if (top === undefined) continue;
-      if (mid >= top) page = i + 1;
-      if (mid < top + (pageHeights.current[i] ?? 0)) break;
+  const handleMessage = (event: WebViewMessageEvent) => {
+    let msg: { type?: string; index?: number };
+    try {
+      msg = JSON.parse(event.nativeEvent.data);
+    } catch {
+      return;
     }
-    setCurrent((prev) => (prev === page ? prev : page));
+    const index = msg.index;
+    if (msg.type !== 'img-error' || typeof index !== 'number' || inlined.current.has(index)) return;
+    inlined.current.add(index);
+    readUriAsBase64(uris[index])
+      .then((b64) =>
+        setSources((prev) => {
+          if (!prev) return prev;
+          const next = prev.slice();
+          next[index] = `data:${imageMime(uris[index])};base64,${b64}`;
+          return next;
+        })
+      )
+      .catch(() => {
+        if (uris.length === 1) setFailed(true);
+      });
   };
 
-  return (
-    <View style={styles.scanPreviewWrap}>
-      <ScrollView
-        style={styles.scanPreviewScroll}
-        contentContainerStyle={styles.scanPreviewContent}
-        showsVerticalScrollIndicator
-        scrollEventThrottle={32}
-        onLayout={(e) => {
-          viewportH.current = e.nativeEvent.layout.height;
-        }}
-        onScroll={(e) => updateCurrent(e.nativeEvent.contentOffset.y)}
-      >
-        {uris.map((uri, index) => (
-          <ScanPreviewPage
-            key={`${uri}-${index}`}
-            uri={uri}
-            onLayout={(e) => {
-              pageTops.current[index] = e.nativeEvent.layout.y;
-              pageHeights.current[index] = e.nativeEvent.layout.height;
-            }}
-          />
-        ))}
-      </ScrollView>
-      <View style={styles.pageBadge} pointerEvents="none">
-        <Text style={styles.pageBadgeText}>
-          Page {current} / {total}
-        </Text>
+  if (failed) {
+    return (
+      <View style={styles.center}>
+        <Ionicons name="alert-circle-outline" size={40} color="#94A3B8" />
+        <Text style={styles.fallbackText}>Could not preview this image.</Text>
       </View>
-    </View>
+    );
+  }
+  if (!html) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+  return (
+    <WebView
+      source={{ html, baseUrl: 'file:///' }}
+      style={styles.webview}
+      originWhitelist={['*']}
+      javaScriptEnabled
+      allowFileAccess
+      allowFileAccessFromFileURLs
+      setSupportMultipleWindows={false}
+      onMessage={handleMessage}
+    />
   );
 }
 
@@ -392,11 +404,11 @@ function DocumentViewerContent({
         {/* File Preview Area */}
         <View style={styles.previewArea}>
           {file.previewUris?.length ? (
-            <ScanPagesPreview uris={file.previewUris} />
+            <ZoomableImagesPreview uris={file.previewUris} />
           ) : file.previewUri ? (
-            <Image source={{ uri: file.previewUri }} style={styles.image} resizeMode="contain" />
+            <ZoomableImagesPreview uris={[file.previewUri]} />
           ) : isImage ? (
-            <Image source={{ uri: file.uri }} style={styles.image} resizeMode="contain" />
+            <ZoomableImagesPreview uris={[file.uri]} />
           ) : isPdf || isWord ? (
             loading ? (
               <View style={styles.center}>
@@ -678,44 +690,6 @@ const styles = StyleSheet.create({
   previewArea: {
     flex: 1,
     backgroundColor: '#F1F5F9',
-  },
-  image: {
-    flex: 1,
-    width: '100%',
-  },
-  scanPreviewWrap: {
-    flex: 1,
-  },
-  scanPreviewScroll: {
-    flex: 1,
-  },
-  scanPreviewContent: {
-    padding: 12,
-    gap: 12,
-  },
-  scanPreviewPage: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 6,
-    overflow: 'hidden',
-    elevation: 2,
-  },
-  scanPreviewImage: {
-    width: '100%',
-  },
-  // same look as the badge in the PDF.js viewer
-  pageBadge: {
-    position: 'absolute',
-    top: 12,
-    right: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.8)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  pageBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '600',
   },
   webview: {
     flex: 1,

@@ -15,6 +15,9 @@ export async function updateStation(
     Pick<PrintStation, "name" | "description" | "address" | "phone" | "is_open"> & {
       bw_price_per_page: number;
       color_price_per_page: number;
+      latitude: number;
+      longitude: number;
+      clear_location: boolean;
     }
   >
 ): Promise<PrintStation> {

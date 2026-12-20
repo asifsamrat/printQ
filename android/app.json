@@ -26,7 +26,15 @@
     "plugins": [
       "expo-web-browser",
       "expo-sharing",
-      "expo-camera"
+      "expo-camera",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "PrintQ uses your location to show how far print stations are from you.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
+      ]
     ],
     "extra": {
       "eas": {

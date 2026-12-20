@@ -75,6 +75,9 @@ ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS color_price_per_page NUMERIC
 -- every customer still in the queue or on the waiting list is renumbered from 1 (NULL = never
 -- rolled over, so the first rollover renumbers the existing queue).
 ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS serial_date DATE;
+-- Where the station is, set by its operator; customers see the distance and a map. NULL = unset.
+ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS latitude  DOUBLE PRECISION;
+ALTER TABLE print_stations ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
 
 COMMENT ON TABLE  print_stations IS 'Printing stations owned by users; includes open/offline toggle and atomic queue counters.';
 COMMENT ON COLUMN print_stations.last_serial_number  IS 'Daily counter (see serial_date) locked FOR UPDATE when assigning new print job serial numbers.';

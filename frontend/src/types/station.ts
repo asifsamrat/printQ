@@ -5,6 +5,8 @@ export interface PrintStation {
   address: string;
   phone?: string;
   is_open: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
   created_by?: string;
   owner_email?: string;
   owner_name?: string;

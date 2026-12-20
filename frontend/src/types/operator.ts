@@ -32,5 +32,7 @@ export interface OperatorStation {
   is_open: boolean;
   bw_price_per_page?: number;
   color_price_per_page?: number;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 

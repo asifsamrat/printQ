@@ -15,7 +15,12 @@
  *
  * window.extractForDocx(run) analyses every page for PDF -> Word conversion: text pages come back as
  * positioned, styled lines grouped into paragraphs; pages that are images (scans) come back as a JPEG.
+ *
+ * Pinch and double-tap zoom come from zoomScript; after a zoom the visible pages are redrawn at
+ * the new size so text stays sharp.
  */
+
+import { ZOOM_CSS, ZOOM_SCRIPT, ZOOM_VIEWPORT } from './zoomScript';
 
 export interface PdfRunModel {
   text: string;
@@ -63,9 +68,10 @@ export function buildPdfViewerHtml(base64Data: string, options: { extractRun?: s
 <html>
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0" />
+  ${ZOOM_VIEWPORT}
   <style>
     html, body { margin: 0; padding: 0; background: #F1F5F9; }
+    ${ZOOM_CSS}
     #pages { padding: 12px; }
     .page { position: relative; width: 100%; background: #fff; margin-bottom: 12px; border-radius: 4px;
             box-shadow: 0 1px 4px rgba(0,0,0,0.1); overflow: hidden; }
@@ -78,7 +84,8 @@ export function buildPdfViewerHtml(base64Data: string, options: { extractRun?: s
 <body>
   <div id="page-badge"></div>
   <div id="status">Loading PDF...</div>
-  <div id="pages"></div>
+  <div id="zoom"><div id="pages"></div></div>
+  <script>${ZOOM_SCRIPT}</script>
   <script>
   (function () {
     var EXTRACT_RUN = ${extractRun};
@@ -116,6 +123,7 @@ export function buildPdfViewerHtml(base64Data: string, options: { extractRun?: s
     // ------------------------------------------------------------ viewer
     var pageEls = [];
     async function showPages(pdf) {
+      viewerPdf = pdf;
       var container = document.getElementById('pages');
       for (var p = 1; p <= pdf.numPages; p++) {
         var page = await pdf.getPage(p);
@@ -137,34 +145,54 @@ export function buildPdfViewerHtml(base64Data: string, options: { extractRun?: s
       }, { rootMargin: '150% 0px' });
       pageEls.forEach(function (el) { io.observe(el); });
     }
-    async function renderPage(pdf, el) {
-      if (el._state) return;
-      el._state = 'rendering';
+    var viewerPdf = null;
+    // Draws the page at its on-screen size (zoom included); a redraw replaces the old canvas
+    // only once the sharper one is ready, so zooming never flashes blank pages.
+    async function renderPage(pdf, el, redraw) {
+      if (redraw ? el._state !== 'done' : el._state) return;
+      var token = (el._token || 0) + 1;
+      el._token = token;
+      if (!redraw) el._state = 'rendering';
       try {
         var page = await pdf.getPage(Number(el.dataset.index));
         var vp1 = page.getViewport({ scale: 1 });
         var dpr = Math.min(window.devicePixelRatio || 1, 3);
-        var scale = (el.clientWidth * dpr) / vp1.width;
-        var maxPixels = 6e6;
+        var scale = (el.getBoundingClientRect().width * dpr) / vp1.width;
+        var maxPixels = 8e6;
         if (vp1.width * vp1.height * scale * scale > maxPixels) scale = Math.sqrt(maxPixels / (vp1.width * vp1.height));
         var vp = page.getViewport({ scale: scale });
         var canvas = document.createElement('canvas');
         canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
-        el.appendChild(canvas);
         await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-        if (el._state === 'rendering') el._state = 'done';
-      } catch (e) { el._state = null; }
+        if (el._token !== token || (redraw ? el._state !== 'done' : el._state !== 'rendering')) {
+          canvas.width = 0; canvas.height = 0;
+          return;
+        }
+        var old = el.querySelector('canvas');
+        el.appendChild(canvas);
+        if (old) { old.width = 0; old.height = 0; el.removeChild(old); }
+        el._state = 'done';
+      } catch (e) { if (!redraw) el._state = null; }
     }
+    window.onZoomEnd = function () {
+      if (!viewerPdf) return;
+      var h = window.innerHeight;
+      pageEls.forEach(function (el) {
+        var r = el.getBoundingClientRect();
+        if (r.bottom > -h && r.top < 2 * h) renderPage(viewerPdf, el, true);
+      });
+    };
     function releasePage(el) {
       if (!el._state) return;
+      el._token = (el._token || 0) + 1;
       var c = el.querySelector('canvas');
       if (c) { c.width = 0; c.height = 0; el.removeChild(c); }
       el._state = null;
     }
     function updateBadge() {
       if (!pageEls.length) return;
-      var mid = window.scrollY + window.innerHeight / 2, idx = 0;
-      for (var i = 0; i < pageEls.length; i++) if (pageEls[i].offsetTop <= mid) idx = i;
+      var mid = window.innerHeight / 2, idx = 0;
+      for (var i = 0; i < pageEls.length; i++) if (pageEls[i].getBoundingClientRect().top <= mid) idx = i;
       badge.textContent = 'Page ' + (idx + 1) + ' / ' + pageEls.length;
     }
     window.addEventListener('scroll', updateBadge);

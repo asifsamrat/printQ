@@ -51,7 +51,22 @@ export function encodeBase64(bytes: Uint8Array): string {
   return parts.join('');
 }
 
+/**
+ * A file's bytes as base64. Local files are read natively (fast, no JS Blob copy); other URIs
+ * (content://, http) go through fetch + FileReader, with the native reader as a fallback.
+ */
 export async function readUriAsBase64(uri: string): Promise<string> {
+  if (uri.startsWith('file://')) {
+    try {
+      const local = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (local) return local;
+    } catch {
+      // Fall back to fetch below.
+    }
+  }
+
   let fetched = '';
   try {
     const response = await fetch(uri);

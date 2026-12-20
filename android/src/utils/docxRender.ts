@@ -1,5 +1,6 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { encodeBase64 } from './base64';
+import { ZOOM_CSS, ZOOM_SCRIPT, ZOOM_VIEWPORT } from './zoomScript';
 
 /**
  * DOCX -> HTML renderer that keeps the document's look: styles (with inheritance), theme fonts,
@@ -883,9 +884,10 @@ export function docxPrintHtml(r: DocxRenderResult): string {
 export function docxPreviewHtml(r: DocxRenderResult): string {
   const p = r.page;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0"/>
+${ZOOM_VIEWPORT}
 <style>
-  html, body { margin: 0; padding: 0; background: #F1F5F9; overflow-x: hidden; }
+  html, body { margin: 0; padding: 0; background: #F1F5F9; }
+  ${ZOOM_CSS}
   ${BASE_CSS(r)}
   #flow { position: absolute; visibility: hidden; left: 0; top: 0; }
   #sheets { padding: 12px 0; transform-origin: top left; }
@@ -900,7 +902,8 @@ export function docxPreviewHtml(r: DocxRenderResult): string {
 <body>
 <div id="page-badge">Page 1</div>
 <div style="position:absolute;left:0;top:0;width:0;height:0;overflow:hidden"><div id="flow" class="doc" style="width:${p.width - p.left - p.right}pt">${r.body}</div></div>
-<div id="sheets"></div>
+<div id="zoom"><div id="sheets"></div></div>
+<script>${ZOOM_SCRIPT}</script>
 <script>
 (function () {
   var flow = document.getElementById('flow');
@@ -946,11 +949,10 @@ export function docxPreviewHtml(r: DocxRenderResult): string {
     sheetsEl.style.zoom = scale;
   }
   function update() {
-    var mid = window.scrollY + window.innerHeight / 2;
-    var zoom = parseFloat(sheetsEl.style.zoom) || 1;
+    var mid = window.innerHeight / 2;
     var idx = 0;
     for (var i = 0; i < sheets.length; i++) {
-      if (sheets[i].offsetTop * zoom <= mid) idx = i;
+      if (sheets[i].getBoundingClientRect().top <= mid) idx = i;
     }
     badge.textContent = 'Page ' + (idx + 1) + ' / ' + sheets.length;
   }

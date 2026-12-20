@@ -14,6 +14,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing } from '../theme/theme';
+import { readUriAsBase64 } from '../utils/base64';
 
 interface FilePreviewModalProps {
   file: { uri: string; name: string; mimeType?: string } | null;
@@ -109,20 +110,7 @@ export function FilePreviewModal({ file, onClose, onSave }: FilePreviewModalProp
 
     let cancelled = false;
     setLoading(true);
-    fetch(file.uri)
-      .then((res) => res.blob())
-      .then(
-        (blob) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const result = reader.result as string;
-              resolve(result.split(',')[1] || '');
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          })
-      )
+    readUriAsBase64(file.uri)
       .then((base64) => {
         if (!cancelled) {
           if (base64) {

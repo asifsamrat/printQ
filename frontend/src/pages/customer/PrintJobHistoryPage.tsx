@@ -352,7 +352,7 @@ export default function PrintJobHistoryPage() {
                   </p>
                   {jobId !== "—" && (
                     <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-2xs font-bold text-slate-600 shadow-sm select-none tabular-nums">
-                      id:{jobId}
+                      ID: {jobId}
                     </span>
                   )}
                   {!isCompletedList && statusPill && (

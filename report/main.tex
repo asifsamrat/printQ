@@ -1,0 +1,712 @@
+\documentclass[12pt]{report}
+\usepackage[a4paper, left=3.17cm, right=3.17cm, top=2.54cm, bottom=2.54cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{chemformula}
+\usepackage{multicol}
+\usepackage{multirow}
+\usepackage{tabularx,booktabs}
+\newcolumntype{C}{>{\centering\arraybackslash}X} % centered version of "X" type
+\usepackage[linesnumbered,ruled,vlined]{algorithm2e}
+\usepackage{comment}
+\usepackage{array}
+\newcolumntype{P}[1]{>{\centering\arraybackslash}p{#1}}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\graphicspath{{image/}{Figures/}}
+\usepackage[colorlinks, linkcolor=black, anchorcolor=black, citecolor=black]{hyperref}
+\setlength{\parskip}{0.5em}
+\title{PrintQ: Smart Remote Printing Queue, Document Utility, and Real-Time Station Operations Platform}
+
+% Helper macro: renders image automatically if present in image/ (or Figures/), otherwise reserves framed space
+\newcommand{\screenshotbox}[2]{%
+    \begin{center}
+        \IfFileExists{#1}{%
+            \includegraphics[width=0.88\linewidth,height=7.5cm,keepaspectratio]{#1}%
+        }{%
+            \fbox{\parbox[c][6.2cm][c]{0.88\linewidth}{%
+                \centering
+                \textbf{[Insert Screenshot / Diagram Here]}\\[0.35em]
+                \texttt{\detokenize{#1}}\\[0.35em]
+                {\small \textit{#2}}
+            }}%
+        }%
+    \end{center}%
+}
+
+%copyright at footer
+\usepackage{fancyhdr}
+\fancyhf{}
+\rfoot{%
+  \footnotesize
+  \textcopyright~Dept. of Computer Science and Engineering, GUB\\
+}
+\pagestyle{fancy}
+
+\begin{document}
+    \input{title/title.tex}
+    \tableofcontents
+
+% Chapter 1 starting here.....
+\newpage
+\chapter{Introduction}
+
+\section{Overview}
+\textbf{PrintQ} is a cross-platform remote printing queue management, document utility, and real-time print station operations system spanning a \textbf{Go (Gin)} backend API with \textbf{PostgreSQL}, a responsive \textbf{React 19} web application for both customers and station operators, and an offline-first \textbf{React Native (Expo SDK 58)} Android mobile client. Traditional campus and commercial print shops rely on ad-hoc file transfers via USB drives, email, or messaging apps, creating congested counters, unorganized file handling, and zero visibility into queue progress.
+
+PrintQ digitizes the complete workflow end to end. Customers discover open printing stations (including GPS distance measurement and saved favorites), configure print preferences (copies, Black \& White or Color, paper size, double-sided, urgent priority, and custom notes), and submit single or multiple documents with or without signing in (guest queue support). On the counter side, operators receive uploaded files in real time over authenticated WebSockets, monitor live customer activity, count color and B\&W pages, compute instant billing estimates, trigger direct browser printing, manage a dedicated \textit{Waiting List} when called customers are absent, and track daily/weekly/monthly station summaries. On Android, customers also have built-in offline document scanning with edge detection and perspective correction, bidirectional PDF/Word (DOCX) conversion, and persistent local file storage.
+
+\section{Problem Domain}
+Commercial and university printing counters face recurring operational bottlenecks:
+\begin{itemize}
+    \item \textbf{Unstructured Document Submission:} Customers transfer files through USB flash drives (risking malware), messaging apps, or email attachments, forcing operators to manually search folders and ask customers repeatedly for copy counts and color modes.
+    \item \textbf{Absence of Queue Transparency:} Customers standing outside a print shop do not know how many jobs remain ahead of them, leading to physical crowding or missed turns.
+    \item \textbf{Absent Customer Deadlocks:} When a customer leaves temporarily and misses their turn, rigid FIFO queues either stall behind them or discard their print order completely.
+    \item \textbf{Lack of Station Rate \& Location Visibility:} Users rarely know B\&W vs.\ color rates per page, real-time station open/closed status, or proximity to open desks before arriving.
+    \item \textbf{Mobile Offline Constraints:} Students frequently scan notes, convert DOCX/PDF files, and manage local study documents even without stable internet connectivity; purely server-dependent mobile apps break offline workflows.
+\end{itemize}
+
+\section{Motivation}
+In academic campuses and urban commercial hubs, printing remains an essential daily task for assignments, lab reports, forms, and official paperwork. Smartphones already serve as the primary document hub for students and professionals, yet the handoff between a user's phone and a shop's printer remains manual and fragmented.
+
+This project is motivated by the opportunity to unify document preparation and print queue coordination into one cohesive ecosystem. By separating concerns cleanly---keeping mobile document scanning, format conversion, profile preferences, and saved file libraries strictly offline in local storage while connecting to the central backend exclusively for live station discovery and real-time queue synchronization---PrintQ delivers both reliability offline and instant coordination at the print counter. Furthermore, atomic daily serial rollover and WebSocket push updates ensure fairness, speed, and zero duplicate serial numbers under concurrent uploads.
+
+\section{Objectives}
+The primary objectives of the PrintQ project are:
+\begin{itemize}
+    \item Build a concurrent-safe backend in \textbf{Go} and \textbf{PostgreSQL} supporting atomic daily serial allocation, urgent job prioritization, guest uploads, and WebSocket push broadcasting.
+    \item Provide a dual-mode \textbf{React Web Portal} allowing users to switch seamlessly between \textbf{Customer Mode} (station search, multi-file submission, live queue tracking) and \textbf{Operator Mode} (queue execution, absent customer waiting list, direct printing, pricing plans, and analytics).
+    \item Develop an offline-first \textbf{Android Mobile Application} with CamScanner-style document capture (single and batch page scanning, corner crop, perspective warp, filters), offline PDF/DOCX conversion, and local persistence, connecting to the server only for live stations and live queue tracking.
+    \item Enforce strict security and validation across file uploads (20~MB cap, magic-byte MIME verification), JWT authentication, Google OAuth verification, and single-use SHA-256 WebSocket tickets.
+\end{itemize}
+
+\section{Scope of the Project}
+The scope of \textbf{PrintQ} encompasses the complete digital workflow connecting end users, mobile document preparation tools, and commercial or campus printing counters, aligned directly with the three core pillars of the project title:
+
+\begin{enumerate}
+    \item \textbf{Smart Remote Printing Queue (Customer Web \& Android):}
+    \begin{itemize}
+        \item Discovering live printing stations by name, email, open/closed status, per-page B\&W and Color rates, saved station bookmarks, and GPS proximity with map routing.
+        \item Submitting multi-file print requests (PDF, DOC, DOCX, JPG, JPEG, PNG up to 20~MB per file) with configurable copies, color mode, paper size (\texttt{A4}, \texttt{A3}, \texttt{A5}, \texttt{LETTER}, \texttt{LEGAL}), double-sided option, urgent priority flag, and instructions, for both registered users and non-logged-in guest customers.
+        \item Tracking live queue positions, circular serial dials (\texttt{\#} and \texttt{W\#}), and job status transitions, plus modifying active jobs (add files, resend, or cancel).
+    \end{itemize}
+    \item \textbf{Document Utility (Offline-First Android Suite):}
+    \begin{itemize}
+        \item Capturing documents in \textit{Single} and \textit{Batch} scan modes with automatic 4-corner page-edge detection, interactive corner adjustment, 4-point perspective flattening, image filters (\textit{Original}, \textit{Magic Color}, \textit{Lighten}, \textit{B\&W}, \textit{Gray}), and multi-page PDF export.
+        \item Converting documents offline between PDF and Microsoft Word (\texttt{DOCX}), viewing and editing text locally, and persisting scanned, imported, and converted files on-device without requiring server connectivity.
+    \end{itemize}
+    \item \textbf{Real-Time Station Operations (Backend \& Operator Web):}
+    \begin{itemize}
+        \item Thread-safe daily serial rollover and waiting-list numbering in PostgreSQL paired with authenticated WebSocket push synchronization and 15-second station presence grace handling.
+        \item Dedicated Operator Dashboard supporting \textit{Current Queue}, \textit{Waiting List} for absent owners, \textit{Urgent List}, dynamic \textit{Price Plan} configuration, per-customer billing estimation in TK, native browser print dispatch, and daily/weekly/monthly summary analytics.
+    \end{itemize}
+\end{enumerate}
+
+\textbf{Out-of-Scope Boundaries:} Automated online payment gateway checkout (such as bKash/Nagad settlement) and low-level hardware printer spooling bypass (direct IPP/CUPS driver streams without the browser print dialog) fall outside the current release scope and are targeted for future work.
+
+% Chapter 1 ends here.....
+
+% Chapter 2 starting here.....
+\newpage
+\chapter{Literature Review}
+
+\section{Review of Existing Printing Workflows}
+To design an effective queue and document submission system, conventional campus printing workflows and existing digital alternatives were studied:
+\begin{itemize}
+    \item \textbf{Physical USB / Counter Walk-In:} Users hand over flash drives at the desk. While simple, it causes physical congestion, virus transmission between shared PCs, and serialized waiting without remote submission.
+    \item \textbf{Messaging Apps (WhatsApp / Telegram / Email):} Shops ask customers to send PDFs or images via chat. Files quickly mix inside an unindexed chat timeline, print specifications (copies, duplex, paper size) remain unstructured text, and operators must manually track who paid or printed.
+    \item \textbf{Standalone Scanner Apps (e.g., CamScanner):} Dedicated mobile scanner apps offer edge detection, perspective flattening, and PDF generation, but have no connection to local print shop queues, requiring extra export and upload steps.
+    \item \textbf{PrintQ Integration:} PrintQ merges mobile scanning, local format conversion, structured print preferences, live station availability, and real-time queue state transitions into a unified architecture tailored to shared print desks.
+\end{itemize}
+
+\section{Comparative Analysis and Identified Gaps}
+Table~\ref{tab:lit_comparison} provides a structured comparison between conventional printing workflows and \textbf{PrintQ} across key operational features, followed by the core gaps identified in existing systems.
+
+\begin{table}[htbp]
+\centering
+{\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.5cm}|C|C|C|}
+\hline
+\textbf{Feature / Criterion} & \textbf{USB / Walk-In} & \textbf{Chat / Email Transfer} & \textbf{PrintQ System} \\
+\hline
+Remote Multi-File Submission & No (physical counter only) & Unstructured chat threads & Structured upload (max 20~MB/file) \\
+\hline
+Print Preferences & Verbal at desk & Unstructured text messages & Structured Copies, Color, Paper, Duplex \\
+\hline
+Guest Submission (No Login) & Physical queue only & Requires phone or email ID & Auto Guest Name \& Live Tracking \\
+\hline
+Live Queue Position & Manual guess & Not supported & Real-Time WebSocket \& Live Poll \\
+\hline
+Absent Customer Handling & Job lost or counter stalled & Buried in chat history & Dedicated Waiting List (\texttt{W\#}) \\
+\hline
+Urgent Job Priority & Verbal request & Marked manually in text & Urgent Flag \& Operator Filter \\
+\hline
+Mobile Scan \& DOC/PDF Tools & External apps required & External apps required & Built-in Offline Scan \& Converter \\
+\hline
+Rate \& Distance Visibility & Ask at counter & Ask at counter & Open/Close, TK/Page \& GPS Distance \\
+\hline
+\end{tabularx}}
+\caption{Comparative Analysis of Existing Workflows and PrintQ}
+\label{tab:lit_comparison}
+\end{table}
+
+% Chapter 2 ends here.....
+
+% Chapter 3 starting here.....
+\newpage
+\chapter{Methodology}
+
+\section{Software Requirements Specification (SRS)}
+
+\subsection{Functional Requirements}
+\begin{itemize}
+    \item \textbf{User Authentication and Role Switching:} Users can register/log in via credentials or Google Sign-In (Firebase on Web, Google Auth Session on Android), or submit jobs as guests with auto-generated/local profile names. Authenticated users can switch freely between \texttt{CUSTOMER} and \texttt{OPERATOR} modes.
+    \item \textbf{Station Discovery and Management:} Customers browse open and offline stations with search filtering, bookmarks (\textit{Saved Stations}), per-page B\&W/Color rates, and Haversine GPS distance calculation with Google Maps directions. Operators configure station open/close state, paper pricing, and coordinates.
+    \item \textbf{Multi-File Job Submission and Modification:} Customers upload PDF, DOC, DOCX, JPG, JPEG, and PNG documents with copies, color mode (\texttt{BLACK\_WHITE}, \texttt{COLOR}), paper size (\texttt{A4}, \texttt{A3}, \texttt{A5}, \texttt{LETTER}, \texttt{LEGAL}), double-sided toggle, urgent flag, and optional instructions. Queued jobs support adding more files, resending, or cancelling.
+    \item \textbf{Real-Time Operator Queue and Waiting List:} Operators view active queued jobs, filter by customer/file/urgent flag, call the next customer, mark absent owners onto the \textit{Waiting List} with a monotonic waiting number (\texttt{W\#}), call waiting customers back, mark jobs as printing or completed, and view daily/weekly/monthly summary counts.
+    \item \textbf{Billing Estimation and Direct Printing:} Operators inspect and adjust detected color and B\&W page counts in a print configuration modal, view estimated pricing in TK, and invoke same-origin iframe printing.
+    \item \textbf{Offline Android Storage and Utilities:} Android stores scanned PDFs, imported files, converted Word/PDF documents, local profile details, job history, and local notifications on-device via \texttt{AsyncStorage} and \texttt{FileSystem.documentDirectory}, syncing with the server exclusively for live stations and live queue tracking.
+\end{itemize}
+
+\subsection{Non-Functional Requirements}
+\begin{itemize}
+    \item \textbf{Concurrency and Data Integrity:} Daily serial and waiting number allocation uses PostgreSQL row-level locking (\texttt{SELECT ... FOR UPDATE}) inside database transactions so parallel uploads never receive duplicate serial numbers.
+    \item \textbf{Security:} Passwords use \texttt{bcrypt} hashing; API routes enforce JWT Bearer authentication where required; WebSocket upgrades exchange single-use SHA-256 hashed tickets; uploads undergo 512-byte magic-header verification to prevent spoofed file extensions.
+    \item \textbf{Real-Time Responsiveness:} Live queue changes, calls, and station presence transitions broadcast immediately through an in-memory Go WebSocket Hub with a 15-second offline grace period to prevent flickering on brief page reloads.
+    \item \textbf{Accessibility and Usability:} Frontend interactive elements follow WCAG focus-visible outlines, ARIA dialog/label semantics, and \texttt{prefers-reduced-motion}; Android follows 44--48dp touch targets with \texttt{hitSlop} and screen-reader labels.
+    \item \textbf{Offline Availability:} Android document utilities and saved history remain functional without network access.
+\end{itemize}
+
+\subsection{Hardware and Software Requirements}
+\begin{itemize}
+    \item \textbf{Client-Side (Web):} Modern web browser (Chrome, Edge, Firefox) with internet/LAN access and printer driver support.
+    \item \textbf{Client-Side (Android):} Android smartphone (API level supporting Expo SDK 58 / React Native 0.88.1) with camera permission for scanning and optional GPS permission for station distance.
+    \item \textbf{Server-Side:} Host machine running Go 1.27.3 runtime, PostgreSQL 16+ database server with \texttt{pgcrypto} extension, and persistent filesystem storage (\texttt{backend/storage/uploads/}).
+\end{itemize}
+
+\section{SDLC Model Selection}
+The \textbf{Agile SDLC Model (Iterative and Incremental)} is the most suitable methodology for \textbf{PrintQ}. Unlike financial or safety-critical banking systems that justify heavy formal risk-modeling overhead under the Spiral model, PrintQ is a cross-platform, user-interface-intensive service spanning three tightly coupled subsystems (Go API, React Web Portal, and Expo Android App) where requirements evolve continuously through real counter and mobile usability testing. Table~\ref{tab:sdlc_matrix} presents a weighted comparison across candidate SDLC models.
+
+\begin{table}[htbp]
+\centering
+{\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{4.8cm}|C|C|C|C|C|}
+\hline
+\textbf{Evaluation Criterion (Max 5)} & \textbf{Waterfall} & \textbf{V-Model} & \textbf{Incremental} & \textbf{Spiral} & \textbf{Agile} \\
+\hline
+Iterative UI/UX Prototyping & 1 & 2 & 4 & 4 & 5 \\
+\hline
+Requirement Change Flexibility & 1 & 2 & 3 & 4 & 5 \\
+\hline
+Fast Multi-Platform Sprints & 2 & 2 & 4 & 3 & 5 \\
+\hline
+Early Risk \& Bug Detection & 2 & 4 & 3 & 5 & 4 \\
+\hline
+Continuous User Feedback & 1 & 2 & 4 & 4 & 5 \\
+\hline
+Low Overhead for 4-Member Team & 4 & 3 & 4 & 2 & 5 \\
+\hline
+\textbf{Total Score (out of 30)} & \textbf{11} & \textbf{15} & \textbf{22} & \textbf{22} & \textbf{29} \\
+\hline
+\end{tabularx}}
+\caption{Comparative Analysis of SDLC Models for PrintQ}
+\label{tab:sdlc_matrix}
+\end{table}
+
+\textbf{Key Reasons for Selecting the Agile Model:}
+\begin{enumerate}
+    \item \textbf{Rapid Cross-Platform Feature Sprints:} Core modules---atomic Go/PostgreSQL queue backend, Customer/Operator Web UI, and offline-first Android scanner and utilities---were delivered in short vertical increments and verified continuously with \texttt{tsc}, \texttt{vite build}, \texttt{oxlint}, and Go tests.
+    \item \textbf{UI/UX Feedback Responsiveness:} Real counter and mobile ergonomics (such as adding \textit{Urgent} priority flags, absent customer \textit{Waiting List} handling, guest queue auto-naming, Single/Batch camera capture, and WCAG focus/accessibility fixes) evolved directly from iterative testing without freezing specifications upfront.
+    \item \textbf{Balanced Risk Control without Heavy Overhead:} Technical risks (concurrent serial allocation via \texttt{FOR UPDATE}, upload MIME-header verification, and offline mobile caching) were tackled in early backend and mobile sprints without the expensive documentation cycles required by Spiral or Waterfall models.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/SDLC_Agile_PrintQ.png}{Agile Iterative and Incremental SDLC phases and three cross-platform delivery sprints for PrintQ.}
+    \caption{Agile Iterative and Incremental SDLC Model for PrintQ}
+    \label{fig:sdlc}
+\end{figure}
+% Chapter 3 ends here.....
+
+% Chapter 4 starting here.....
+\newpage
+\chapter{System Design and Architecture}
+
+\section{High-Level Design (HLD)}
+PrintQ follows a decoupled three-tier client--server architecture designed for real-time coordination on the web and hybrid offline-first operation on Android:
+
+\begin{enumerate}
+    \item \textbf{Presentation Tier (Clients):}
+    \begin{itemize}
+        \item \textit{Web Client (React 19 + TypeScript + Vite 8 + Tailwind CSS):} Delivers Customer and Operator interfaces, consumes REST APIs via Axios (\texttt{axios.ts}), maintains persistent WebSocket streams (\texttt{usePrintQWebSocket.ts}), and invokes native browser print dialogs via same-origin Blob iframes (\texttt{directPrinter.ts}).
+        \item \textit{Android Client (React Native 0.88.1 + Expo SDK 58):} Persists all user documents, scans, DOCX/PDF conversions, offline profile data, and local notifications inside \texttt{AsyncStorage} and \texttt{FileSystem.documentDirectory}, contacting the backend solely for live stations (\texttt{/stations}) and live queue submission/tracking (\texttt{/print-jobs}).
+    \end{itemize}
+    \item \textbf{Application Tier (Go Backend Server):}
+    Built on \textbf{Gin} (\texttt{gin-gonic/gin}), organized into \texttt{handler}, \texttt{service}, \texttt{repository}, \texttt{middleware}, and \texttt{websocket} packages. It validates requests, enforces JWT authorization and magic-byte file inspection, coordinates atomic PostgreSQL transactions, and dispatches state events through the WebSocket Hub.
+    \item \textbf{Data and Storage Tier:}
+    \textbf{PostgreSQL} stores relational entities across seven tables, while binary document payloads reside on disk in UUID-named files (\texttt{backend/storage/uploads/}) referenced by \texttt{print\_job\_files}.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/HLD_Architecture_DFD.png}{High-Level Architecture and Level-0/Level-1 Data Flow Diagram connecting Web, Android Offline Storage, Go API/WS Hub, and PostgreSQL.}
+    \caption{High-Level System Architecture and Data Flow Diagram (DFD)}
+    \label{fig:hld_dfd}
+\end{figure}
+
+\subsection{Data Flow Overview}
+\begin{enumerate}
+    \item \textbf{Authentication \& Session Flow:} Users authenticate via \texttt{/auth/login}, \texttt{/auth/register}, or \texttt{/auth/google}, receiving a signed JWT stored in client storage. Android users may optionally skip backend login and operate using an on-device profile persisted in \texttt{AsyncStorage}.
+    \item \textbf{Station Discovery Flow:} Customers query \texttt{GET /api/v1/stations} for live station lists, rates, open status, and coordinates. Android caches stations locally for offline fallback and ranks stations using Haversine GPS distance.
+    \item \textbf{Job Submission Flow:} Clients upload multipart form-data (\texttt{files}, \texttt{station\_id}, \texttt{copies}, \texttt{color\_mode}, \texttt{paper\_size}, \texttt{double\_sided}, \texttt{is\_urgent}, \texttt{guest\_name}, \texttt{message}) to \texttt{POST /api/v1/print-jobs}. The backend validates each file, allocates a serialized daily number, commits rows to PostgreSQL, and broadcasts \texttt{QUEUE\_UPDATED}.
+    \item \textbf{Operator Processing \& Live Tracking Flow:} Operators receive instant WebSocket events, preview or print documents, or move absent customers to \texttt{waiting\_list}. Status mutations emit \texttt{JOB\_CALLED}, \texttt{JOB\_PRINTING}, \texttt{CUSTOMER\_ABSENT}, and \texttt{JOB\_COMPLETED} back to customers and Android tracking pollers.
+\end{enumerate}
+
+\section{Backend Design}
+
+\subsection{Layered Package Structure}
+The Go backend (\texttt{module github.com/asifsamrat/printQ/backend}, Go 1.27.3) enforces strict separation of concerns:
+\begin{itemize}
+    \item \textbf{Router and Middleware (\texttt{internal/router/router.go}, \texttt{internal/middleware/auth.go}):} Configures CORS headers, \texttt{X-Content-Type-Options: nosniff}, \texttt{Referrer-Policy}, \texttt{OptionalAuth} for guest-capable endpoints, and strict \texttt{AuthRequired} guards for operator actions.
+    \item \textbf{Handlers (\texttt{internal/handler/*}):} HTTP request binding, multipart parsing, and JSON error serialization (\texttt{auth\_handler.go}, \texttt{station\_handler.go}, \texttt{print\_job\_handler.go}, \texttt{notification\_handler.go}, \texttt{websocket\_handler.go}, \texttt{websocket\_ticket\_handler.go}).
+    \item \textbf{Services (\texttt{internal/service/*}):} Business orchestration, \texttt{bcrypt} + JWT token issuance, Google ID token verification (\texttt{google\_verifier.go}), upload validation (\texttt{file\_storage\_service.go}), and notification dispatch.
+    \item \textbf{Repositories (\texttt{internal/repository/*}):} Parameterized \texttt{pgx/v5} SQL queries, transactional station row locking, daily rollover (\texttt{daily\_serial.go}), and WebSocket ticket persistence.
+\end{itemize}
+
+\subsection{REST API and WebSocket Specification}
+Table~\ref{tab:api_routes} lists the principal API endpoints exposed under \texttt{/api/v1}.
+
+\begin{table}[htbp]
+\centering
+{\small \renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{1.65cm}|>{\raggedright\arraybackslash}p{5.1cm}|>{\centering\arraybackslash}p{1.35cm}|X|}
+\hline
+\textbf{Method} & \textbf{Endpoint} & \textbf{Auth} & \textbf{Purpose} \\
+\hline
+GET  & \texttt{/health} & Public & Backend liveness health check \\
+\hline
+POST & \texttt{/auth/register}, \texttt{/auth/login}, \texttt{/auth/google} & Public & Account creation, login, and Google auth \\
+\hline
+GET  & \texttt{/stations}, \texttt{/stations/:id} & Public & Live station list, rates, coordinates \\
+\hline
+POST & \texttt{/print-jobs} & Optional & Create print job with multipart files \\
+\hline
+POST & \texttt{/print-jobs/:id/files} & Optional & Append files to existing queued job \\
+\hline
+POST & \texttt{/print-jobs/:id/resend} & Optional & Re-queue a previous print job \\
+\hline
+GET  & \texttt{/print-jobs/:id/tracking} & Optional & Live serial, queue position, waiting no. \\
+\hline
+DELETE & \texttt{/print-jobs/:id} & Optional & Cancel/remove queued print job \\
+\hline
+GET  & \texttt{/print-jobs/files/:fileId} & Public & Stream stored file for preview/print \\
+\hline
+GET  & \texttt{/ws} & Ticket & Authenticated live WebSocket stream \\
+\hline
+POST & \texttt{/ws/ticket} & JWT & Issue single-use SHA-256 WS ticket \\
+\hline
+GET, PATCH & \texttt{/users/me}, \texttt{/users/settings} & JWT & Fetch/update authenticated profile \\
+\hline
+POST & \texttt{/users/switch-mode} & JWT & Toggle \texttt{CUSTOMER} / \texttt{OPERATOR} \\
+\hline
+POST, PATCH & \texttt{/stations}, \texttt{/stations/:id} & JWT & Create/update station, pricing, GPS \\
+\hline
+GET, POST & \texttt{/print-jobs/me}, \texttt{/print-jobs/claim} & JWT & Customer jobs \& claim guest jobs \\
+\hline
+GET  & \texttt{/stations/:id/queue}, \texttt{/waiting}, \texttt{/summary} & JWT & Operator live queue, hold list, KPIs \\
+\hline
+POST & \texttt{/stations/:id/queue/next}, \texttt{/waiting/next} & JWT & Call next customer from queue/waiting \\
+\hline
+POST & \texttt{/print-jobs/:id/start}, \texttt{/complete}, \texttt{/absent}, \texttt{/cancel} & JWT & Execute print job state transitions \\
+\hline
+\end{tabularx}}
+\caption{Backend REST and WebSocket API Endpoints}
+\label{tab:api_routes}
+\end{table}
+
+\subsection{Real-Time WebSocket Hub Design}
+The WebSocket hub (\texttt{internal/websocket/hub.go}) maintains three synchronized maps under a \texttt{sync.RWMutex}: \texttt{clients} (active sockets), \texttt{userIndex} (connections keyed by \texttt{UserID}), and \texttt{stationMap} (operator dashboards keyed by \texttt{StationID}).
+\begin{itemize}
+    \item \textbf{Ticket Authentication:} Clients request a short-lived ticket from \texttt{POST /ws/ticket}; only the SHA-256 hash is stored in \texttt{websocket\_tickets} and consumed once upon WebSocket upgrade, preventing long-lived JWT exposure in URLs or logs.
+    \item \textbf{Presence with 15-Second Grace Period:} When an operator connects with a \texttt{station\_id}, \texttt{stationOnline[stationID]} becomes \texttt{true}. When the last dashboard tab closes, a 15-second timer (\texttt{stationOfflineGrace}) delays offline broadcast so browser refreshes do not flicker a station as closed.
+    \item \textbf{Event Types:} \texttt{JOB\_CALLED}, \texttt{JOB\_PRINTING}, \texttt{JOB\_COMPLETED}, \texttt{CUSTOMER\_ABSENT}, \texttt{WAITING\_CALLED}, \texttt{QUEUE\_UPDATED}, \texttt{WAITING\_LIST\_UPDATED}, and \texttt{STATION\_UPDATED}.
+\end{itemize}
+
+\subsection{Upload Validation and Storage Design}
+In \texttt{ValidateAndNormalizeUpload}, every uploaded file must be non-empty and $\leq 20$~MB. After verifying extension membership against \texttt{\{.pdf, .doc, .docx, .jpg, .jpeg, .png\}}, the server inspects the first 512 bytes for authentic signatures (\texttt{\%PDF-}, JPEG/PNG headers, ZIP \texttt{PK} header for DOCX, and OLE magic bytes for DOC) before saving to disk under a random UUID filename, preventing path traversal and disguised executables.
+
+\section{Database Design}
+The PostgreSQL schema (\texttt{backend/internal/database/schema.sql}) executes idempotently at startup via \texttt{database.EnsureSchema()} using \texttt{pgcrypto} UUID primary keys.
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/Database_ERD.png}{Entity-Relationship Diagram (ERD) covering users, print\_stations, print\_jobs, print\_job\_files, waiting\_list, notifications, and websocket\_tickets.}
+    \caption{PostgreSQL Database Entity-Relationship Diagram}
+    \label{fig:db_erd}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+{\small \renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{3.45cm}|>{\raggedright\arraybackslash}p{1.95cm}|X|}
+\hline
+\textbf{Table Name} & \textbf{Primary Key} & \textbf{Key Columns, Constraints, and Relationships} \\
+\hline
+\texttt{users} & \texttt{id (UUID)} & \texttt{name}, unique \texttt{email}/\texttt{phone}, \texttt{password\_hash}, \texttt{role} (\texttt{CUSTOMER|OPERATOR}), \texttt{is\_active}. \\
+\hline
+\texttt{print\_stations} & \texttt{id (UUID)} & \texttt{name}, \texttt{address}, \texttt{is\_open}, \texttt{bw\_price\_per\_page}, \texttt{color\_price\_per\_page}, \texttt{last\_serial\_number}, \texttt{last\_waiting\_number}, \texttt{serial\_date}, \texttt{latitude}, \texttt{longitude}, FK \texttt{created\_by} $\rightarrow$ \texttt{users}. \\
+\hline
+\texttt{print\_jobs} & \texttt{id (UUID)} & Nullable FK \texttt{user\_id} $\rightarrow$ \texttt{users} (guest support), FK \texttt{station\_id} $\rightarrow$ \texttt{print\_stations}, \texttt{serial\_number}, \texttt{serial\_date}, \texttt{status}, \texttt{copies}, \texttt{color\_mode}, \texttt{paper\_size}, \texttt{double\_sided}, \texttt{is\_urgent}, \texttt{guest\_name}, \texttt{message}. \\
+\hline
+\texttt{print\_job\_files} & \texttt{id (UUID)} & FK \texttt{print\_job\_id} $\rightarrow$ \texttt{print\_jobs} (\texttt{ON DELETE CASCADE}), \texttt{original\_filename}, \texttt{stored\_filename}, \texttt{storage\_path}, \texttt{mime\_type}, \texttt{file\_size}. \\
+\hline
+\texttt{waiting\_list} & \texttt{id (UUID)} & Unique FK \texttt{print\_job\_id} $\rightarrow$ \texttt{print\_jobs}, \texttt{waiting\_number}, \texttt{status} (\texttt{WAITING|CALLED|COMPLETED|CANCELLED}). \\
+\hline
+\texttt{notifications} & \texttt{id (UUID)} & FK \texttt{user\_id} $\rightarrow$ \texttt{users}, \texttt{type}, \texttt{title}, \texttt{message}, \texttt{data (JSONB)}, \texttt{is\_read}. \\
+\hline
+\texttt{websocket\_tickets} & \texttt{id (UUID)} & FK \texttt{user\_id} $\rightarrow$ \texttt{users}, unique \texttt{token\_hash (CHAR 64)}, \texttt{expires\_at}. \\
+\hline
+\end{tabularx}}
+\caption{Canonical PostgreSQL Schema Specification}
+\label{tab:db_tables}
+\end{table}
+
+\section{Low-Level Design (LLD)}
+
+\subsection{UML Behavioral and Structural Diagrams}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/UML_UseCase.png}{UML Use Case Diagram illustrating Customer (Web/Android), Guest Customer, and Station Operator actors.}
+    \caption{UML Use Case Diagram for PrintQ}
+    \label{fig:uml_usecase}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/UML_Sequence.png}{UML Sequence Diagram showing Client Upload $\rightarrow$ Backend Validation \& Transaction $\rightarrow$ WebSocket Hub $\rightarrow$ Operator Print \& Completion.}
+    \caption{UML Sequence Diagram for Real-Time Print Job Execution}
+    \label{fig:uml_sequence}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/UML_ClassDiagram.png}{UML Class / Domain Diagram depicting PrintStation, PrintJob, PrintJobFile, WaitingListEntry, User, Hub, and Android Local Storage Models.}
+    \caption{UML Domain Class Diagram}
+    \label{fig:uml_class}
+\end{figure}
+
+\subsection{Print Job State Machine}
+Every print job transitions along strictly checked states enforced by database \texttt{CHECK} constraints:
+\[
+\texttt{QUEUED} \longrightarrow \texttt{CALLED} \longrightarrow \texttt{PRINTING} \longrightarrow \texttt{COMPLETED}
+\]
+At any active stage (\texttt{QUEUED}, \texttt{CALLED}, or \texttt{PRINTING}), an unresponsive customer can be shifted to \texttt{OWNER\_ABSENT} (creating a 1:1 row in \texttt{waiting\_list} with a monotonic \texttt{waiting\_number}), or the job can transition to \texttt{CANCELLED} / \texttt{FAILED}. When a waiting customer returns, the operator calls or prints directly from the waiting panel until marked \texttt{COMPLETED}.
+
+\subsection{Core Algorithms}
+Algorithm~\ref{alg:daily_rollover} details PrintQ's atomic daily queue rollover and serial allocation implemented in \texttt{backend/internal/repository/daily\_serial.go}.
+
+\begin{algorithm}[htbp]
+\caption{Atomic Daily Rollover and Serial Allocation (\texttt{rolloverStationDayTx})}
+\label{alg:daily_rollover}
+\KwIn{Database transaction $tx$, Station identifier $stationID$, Configured timezone $loc$}
+\KwOut{Allocated integer $serialNumber$ and business date $today$}
+$today \leftarrow \text{CurrentDate}(loc)$ formatted as \texttt{YYYY-MM-DD}\;
+Acquire row lock: \texttt{SELECT (serial\_date IS NULL OR serial\_date \textless{} today) FROM print\_stations WHERE id = stationID FOR UPDATE}\;
+\If{row is stale (\texttt{serial\_date} $<$ \texttt{today} or \texttt{NULL})}{
+    Renumber active jobs (\texttt{QUEUED}, \texttt{CALLED}, \texttt{PRINTING}, \texttt{OWNER\_ABSENT}) sequentially from $1$ preserving \texttt{(serial\_date ASC, serial\_number ASC, created\_at ASC)}\;
+    Renumber active \texttt{waiting\_list} entries sequentially from $1$ preserving \texttt{(waiting\_number ASC, created\_at ASC)}\;
+    Set \texttt{last\_serial\_number} $\leftarrow \text{maxActiveSerial}$, \texttt{last\_waiting\_number} $\leftarrow \text{maxActiveWaiting}$, \texttt{serial\_date} $\leftarrow today$\;
+}
+Atomically increment and return \texttt{last\_serial\_number = last\_serial\_number + 1} on \texttt{print\_stations}\;
+\Return{$(serialNumber, today)$}\;
+\end{algorithm}
+
+Algorithm~\ref{alg:android_offline_sync} outlines the Android client's hybrid offline-first storage and live-queue synchronization logic (\texttt{savedFiles.ts}, \texttt{localJobs.ts}, \texttt{StationsScreen.tsx}, \texttt{MyJobsScreen.tsx}).
+
+\begin{algorithm}[htbp]
+\caption{Android Offline-First Persistence and Live Queue Synchronization}
+\label{alg:android_offline_sync}
+\KwIn{Local document/job action or Screen focus event}
+\KwOut{Consistent UI state available both online and offline}
+\If{User scans, converts, or imports a document}{
+    Copy binary payload to permanent \texttt{FileSystem.documentDirectory/local\_files/}\;
+    Prepend file metadata into \texttt{AsyncStorage["printq\_saved\_files"]}\;
+}
+\If{Screen opens (\texttt{Home}, \texttt{Files}, \texttt{MyJobs}, \texttt{Stations})}{
+    Hydrate files, local profile, local jobs, and cached stations immediately from \texttt{AsyncStorage}\;
+    \If{Screen requires live queue or live station list}{
+        Attempt backend request (\texttt{GET /stations} or \texttt{GET /print-jobs/:id/tracking})\;
+        \eIf{Backend responds}{
+            Merge live queue positions/status into \texttt{printq\_local\_jobs} and emit local alerts on status change\;
+            Refresh \texttt{printq\_cached\_stations}\;
+        }{
+            Retain cached offline records and display non-blocking offline status banner\;
+        }
+    }
+}
+\end{algorithm}
+
+% Chapter 4 ends here.....
+
+% Chapter 5 starting here.....
+\newpage
+\chapter{Implementation and User Interface Showcase}
+
+\section{Technology Stack}
+Table~\ref{tab:tech_stack} summarizes the exact technologies verified across the PrintQ codebase.
+
+\begin{table}[htbp]
+\centering
+{\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{|>{\raggedright\arraybackslash}p{2.7cm}|>{\raggedright\arraybackslash}p{4.4cm}|X|}
+\hline
+\textbf{Subsystem} & \textbf{Technology / Library} & \textbf{Role in PrintQ} \\
+\hline
+Backend API & Go 1.27.3, Gin v1.12.0 & High-concurrency HTTP routing and middleware \\
+\hline
+Real-Time Layer & Gorilla WebSocket v1.5.3 & Authenticated broadcast hub with presence tracking \\
+\hline
+Database & PostgreSQL (\texttt{pgx/v5} v5.12.0) & Transactional storage and row-level locking \\
+\hline
+Security & JWT v5.3.1, \texttt{bcrypt}, SHA-256 & User auth, password hashing, WS tickets, MIME check \\
+\hline
+Web Frontend & React 19.3, TypeScript, Vite 8.3 & Customer and Operator Single-Page Application \\
+\hline
+Web Styling/Icons & Tailwind CSS 3.4, Lucide React & Accessible responsive UI with focus/motion rules \\
+\hline
+Web Auth & Firebase SDK v13.4.0 & Google OAuth popup authentication flow \\
+\hline
+Android App & React Native 0.88.1, Expo \textasciitilde{}58.1.0 & Cross-platform mobile scanner and queue client \\
+\hline
+Android Offline & \texttt{AsyncStorage}, \texttt{expo-file-system} & Persistent offline files, jobs, profile, and alerts \\
+\hline
+Android Utilities & \texttt{expo-camera}, \texttt{expo-print}, \texttt{fflate}, \texttt{expo-location} & Document scanner, PDF/DOCX builder, GPS distance \\
+\hline
+\end{tabularx}}
+\caption{Technology Stack Across Backend, Web, and Android}
+\label{tab:tech_stack}
+\end{table}
+
+\section{Android Mobile Application Implementation}
+The Android client uses bottom tab navigation (\textit{Home}, \textit{Print}, \textit{My Jobs}, \textit{Files}) inside \texttt{AppNavigator.tsx} and implements full offline independence:
+\begin{itemize}
+    \item \textbf{Home and Offline Tools (\texttt{HomeScreen.tsx}):} Offers quick access to \textit{Scan}, \textit{PDF to Word}, \textit{Word to PDF}, \textit{Import File}, \textit{Import Image}, live active Queue dials, and Recent Activity loaded directly from local device storage.
+    \item \textbf{CamScanner-Style Document Scanner (\texttt{DocumentScannerModal.tsx}, \texttt{pageDetectorHtml.ts}):} Supports \textit{Single} and \textit{Batch} multi-page capture, 4-corner draggable page edge detection, 4-point inverse homography perspective flattening, and enhancement filters (\textit{Original}, \textit{Magic Color}, \textit{Lighten}, \textit{B\&W}, \textit{Gray}), exporting directly to multi-page PDF via \texttt{expo-print}.
+    \item \textbf{Offline Format Conversion (\texttt{documentConverter.ts}, \texttt{pdfToDocx.ts}, \texttt{docxRender.ts}):} Converts PDFs and scanned pages into formatted DOCX files, parses DOCX XML via \texttt{fflate} for offline text editing and paginated HTML preview, and stores outputs permanently in \texttt{documentDirectory/local\_files/}.
+    \item \textbf{Live Stations and Queue Sync (\texttt{StationsScreen.tsx}, \texttt{CreateJobScreen.tsx}, \texttt{MyJobsScreen.tsx}):} Discovers live stations with GPS distance labels (\texttt{geo.ts}) and Google Maps routing, submits jobs as either signed-in or guest users, and polls live queue positions while retaining full offline history in \texttt{AsyncStorage}.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_Home.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_Home.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_Home.png}}\\[0.35em]{\footnotesize\textit{Home Screen (Tools, Live Queue, Recent Activity)}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(a)} Home Screen (Tools \& Live Queue)}
+    \end{minipage}\hfill
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_Files.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_Files.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_Files.png}}\\[0.35em]{\footnotesize\textit{Offline Files Library}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(b)} Offline Files Library}
+    \end{minipage}
+    \caption{Android Home and Offline Files Screens}
+    \label{fig:android_home_files}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_Scanner_Capture.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_Scanner_Capture.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_Scanner\_Capture.png}}\\[0.35em]{\footnotesize\textit{Document Scanner (Single / Batch)}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(a)} Document Scanner (Single / Batch)}
+    \end{minipage}\hfill
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_Scanner_Crop.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_Scanner_Crop.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_Scanner\_Crop.png}}\\[0.35em]{\footnotesize\textit{Perspective Crop \& Enhancement Filters}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(b)} Perspective Crop \& Enhancement Filters}
+    \end{minipage}
+    \caption{Android CamScanner-Style Capture and Enhancement}
+    \label{fig:android_scanner}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_Print_Stations.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_Print_Stations.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_Print\_Stations.png}}\\[0.35em]{\footnotesize\textit{Live Print Stations \& Job Setup}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(a)} Live Print Stations \& Job Setup}
+    \end{minipage}\hfill
+    \begin{minipage}[b]{0.48\textwidth}
+        \centering
+        \IfFileExists{image/Android_MyJobs.png}{%
+            \includegraphics[width=\linewidth,height=14.5cm,keepaspectratio]{image/Android_MyJobs.png}%
+        }{%
+            \fbox{\parbox[c][10cm][c]{0.9\linewidth}{\centering\textbf{[Insert Mobile Screenshot]}\\[0.35em]{\small\texttt{image/Android\_MyJobs.png}}\\[0.35em]{\footnotesize\textit{My Jobs Live Queue Tracking}}}}%
+        }
+        \par\medskip
+        {\small \textbf{(b)} My Jobs Live Queue Tracking}
+    \end{minipage}
+    \caption{Android Live Stations and My Jobs Queue Tracking}
+    \label{fig:android_print_jobs}
+\end{figure}
+
+\section{Web Application Implementation}
+\subsection{Customer Web Portal}
+The customer web interface (\texttt{CustomerDashboard.tsx}, \texttt{PrintJobHistoryPage.tsx}, \texttt{SavedStationsPage.tsx}, \texttt{CustomerNavbar.tsx}) allows immediate station lookup by name or email, bookmarking frequent stations, multi-file upload with preview, print option selection (Copies, B\&W/Color, Paper Size, Double-sided, Urgent, Note), and a live mobile-friendly \textit{My Jobs} view displaying a circular serial dial (\texttt{\#} or \texttt{W\#}), three-dot dropdown (\textit{Add File}, \textit{Resend}, \textit{Delete}), and offline-station warnings.
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/Web_Customer_Dashboard.png}{Screenshot of Web Customer Dashboard showing station search, saved shortcut, multi-file attachment list, and print settings.}
+    \caption{Web Customer Dashboard}
+    \label{fig:web_customer_dash}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/Web_Customer_MyJobs.png}{Screenshot of Web Customer My Jobs page displaying live serial position dials, job details toggle, and completed history.}
+    \caption{Web Customer My Jobs and Live Queue Tracking}
+    \label{fig:web_customer_jobs}
+\end{figure}
+
+\subsection{Station Operator Dashboard}
+The operator workspace (\texttt{OperatorDashboardPage.tsx}) provides tabbed management across \textit{Current Queue}, \textit{Waiting List}, \textit{Urgent List}, \textit{Price Plan}, \textit{Summary}, \textit{Settings}, and \textit{Profile}, paired with \texttt{SidebarCustomerActivity.tsx} for live per-customer billing calculation (Color Pages $\times$ Color Rate + B\&W Pages $\times$ B\&W Rate in TK). Clicking print opens \texttt{PrintConfigModal.tsx} and streams the document via a same-origin Blob iframe (\texttt{directPrinter.ts}) to trigger native system printing cleanly.
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/Web_Operator_Queue_Dashboard.png}{Screenshot of Operator Dashboard displaying Current Queue, Urgent badges, File Action buttons, and Live Customer Activity billing sidebar.}
+    \caption{Web Operator Queue and Billing Dashboard}
+    \label{fig:web_operator_dash}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \screenshotbox{image/Web_Operator_Waiting_PricePlan.png}{Screenshot of Operator Waiting List / Price Plan / Summary analytics panels.}
+    \caption{Web Operator Waiting List and Station Analytics}
+    \label{fig:web_operator_waiting}
+\end{figure}
+
+
+% Chapter 5 ends here.....
+
+% Chapter 6 starting here.....
+\newpage
+\chapter{Testing and Verification}
+
+\section{Build, Type-Check, and Lint Verification}
+All three tiers underwent automated static verification, build checks, and backend unit testing across the codebase:
+\begin{itemize}
+    \item \textbf{Web Frontend Build:} \texttt{tsc -b \&\& vite build} compiled 2,189 modules into production bundles cleanly in 2.01~s with zero TypeScript or bundler errors.
+    \item \textbf{Web Static Linting:} \texttt{oxlint} analyzed 42 files across 116 rules in 138~ms with \textbf{0 errors}.
+    \item \textbf{Android TypeScript Verification:} \texttt{npx tsc --noEmit} completed with exit code \textbf{0} (zero type errors).
+    \item \textbf{Backend Unit Testing:} Running \texttt{go test ./...} verified \texttt{internal/service} (\texttt{upload\_name\_test.go}) in 1.171~s with all cases passing, and live \texttt{GET /api/v1/stations} API testing returned valid JSON from PostgreSQL.
+\end{itemize}
+
+\section{System Verification Matrix}
+Table~\ref{tab:test_cases} summarizes the verified functional behavior, concurrency controls, offline tolerance, and UI/UX accessibility compliance.
+
+\begin{table}[htbp]
+\centering
+{\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{|>{\centering\arraybackslash}p{1.2cm}|>{\raggedright\arraybackslash}p{2.7cm}|X|>{\raggedright\arraybackslash}p{2.3cm}|}
+\hline
+\textbf{ID} & \textbf{Module} & \textbf{Scenario and Verified Implementation Behavior} & \textbf{Verification} \\
+\hline
+TC-01 & Backend Storage & Reject spoofed files via 512-byte magic header check; allow valid PDF/DOC/DOCX/JPG/PNG $\leq$ 20~MB and sanitize upload names. & Unit Test \& Code Verified \\
+\hline
+TC-02 & Concurrency & \texttt{POST /print-jobs} acquires \texttt{FOR UPDATE} lock during daily rollover and allocates unique monotonic serial numbers. & Code Verified \\
+\hline
+TC-03 & WebSocket & Single-use SHA-256 ticket upgrades WS stream; operator reconnect within 15~s grace period preserves open station status. & Code Verified \\
+\hline
+TC-04 & Operator Flow & Absent customer moves to \texttt{waiting\_list} (\texttt{W\#}); Print Config and Billing Sidebar calculate B\&W + Color TK totals. & Build \& Code Verified \\
+\hline
+TC-05 & Android Offline & Scanning, PDF/Word conversion, local profile edits, and cached job history remain accessible when backend is offline. & Type-Check \& Code Verified \\
+\hline
+TC-06 & UX / Accessibility & Keyboard focus rings, Escape-dismissible dialogs with \texttt{role="dialog"}, and Android \texttt{hitSlop}/labels enforced. & Lint \& Type-Check Passed \\
+\hline
+\end{tabularx}}
+\caption{System Verification and Test Case Summary}
+\label{tab:test_cases}
+\end{table}
+
+% Chapter 6 ends here.....
+
+% Chapter 7 starting here.....
+\newpage
+\chapter{Conclusion}
+
+\section{Discussion}
+PrintQ demonstrates how a centralized real-time coordination backend paired with responsive web and offline-capable mobile clients eliminates physical bottlenecks at shared printing desks. Using \textbf{Go} and \textbf{PostgreSQL} row-level transactions guarantees race-free daily queue numbering, while authenticated \textbf{WebSocket} rooms ensure both customers and operators observe status updates instantaneously. On the client side, separating local utility workflows (document scanning, perspective enhancement, PDF/DOCX conversion, and saved file libraries) into on-device storage allows the Android app to function reliably even when offline, contacting the server strictly for live station discovery and live queue synchronization.
+
+\section{Limitation}
+Despite meeting its core architectural goals, PrintQ currently has several practical constraints:
+\begin{itemize}
+    \item \textbf{Hardware Printer Spooling:} Direct printing on the web relies on browser system print dialogs (\texttt{window.print()}), meaning an operator still confirms physical printer hardware settings per job rather than dispatching raw IPP/CUPS driver streams silently.
+    \item \textbf{Online Payment Settlement:} Price calculation in TK is computed transparently for billing at the counter, but automated online payment gateways (e.g., bKash, Nagad, SSLCommerz) are not yet integrated.
+    \item \textbf{Live Scanner Frame Buffer in Expo Go:} While the custom camera provides manual shutter control, \textit{Single}/\textit{Batch} tabs, and post-capture perspective edge correction inside Expo Go, 60~fps pre-capture live contour tracking requires building a custom native Android APK via \texttt{expo run:android} with native frame-processing plugins.
+\end{itemize}
+
+\newpage
+\section{Future Work}
+Several high-impact enhancements can extend PrintQ in future iterations:
+\begin{enumerate}
+    \item \textbf{Automated Mobile Payments:} Integrate local payment gateways such as bKash or Nagad so customers can prepay calculated TK amounts directly before job completion.
+    \item \textbf{Silent Native Printer Agent:} Develop a lightweight desktop agent using IPP/CUPS to automatically dispatch approved PDFs with locked copies and duplex settings without manual browser print dialogs.
+    \item \textbf{Native Real-Time Edge Tracker APK:} Package a custom native Android release enabling real-time 60~fps ML Kit/OpenCV document boundary tracking inside the custom \textit{Single}/\textit{Batch} camera viewfinder.
+    \item \textbf{Cloud Object Storage Scaling:} Offload local upload disk storage (\texttt{backend/storage/uploads/}) to S3-compatible object storage with lifecycle auto-expiration for large multi-campus deployments.
+\end{enumerate}
+
+% Chapter 7 ends here.....
+
+% References starts here.....
+\newpage
+\renewcommand\bibname{References}
+\addcontentsline{toc}{chapter}{References}
+\begin{thebibliography}{9}
+    \bibitem{gin}
+    Gin Web Framework, ``Gin HTTP Web Framework for Go Documentation,'' Available: \url{https://gin-gonic.com/docs/}.
+
+    \bibitem{postgres}
+    PostgreSQL Global Development Group, ``PostgreSQL Explicit Locking (\texttt{SELECT FOR UPDATE}) and Transaction Isolation,'' Available: \url{https://www.postgresql.org/docs/current/explicit-locking.html}.
+
+    \bibitem{websocket}
+    I. Fette and A. Melnikov, ``RFC 6455: The WebSocket Protocol,'' Internet Engineering Task Force (IETF), 2011.
+
+    \bibitem{react}
+    Meta Platforms, Inc., ``React 19 \& React Native Architecture Documentation,'' Available: \url{https://react.dev/}.
+
+    \bibitem{expo}
+    Expo, ``Expo SDK Documentation: Camera, FileSystem, Print, and Location APIs,'' Available: \url{https://docs.expo.dev/}.
+
+    \bibitem{wcag}
+    W3C, ``Web Content Accessibility Guidelines (WCAG) 2.2,'' Available: \url{https://www.w3.org/TR/WCAG22/}.
+\end{thebibliography}
+
+\end{document}

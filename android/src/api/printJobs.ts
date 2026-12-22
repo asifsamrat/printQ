@@ -1,3 +1,4 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import { apiRequest } from './client';
 import { ColorMode, PaperSize, PrintJob, PrintJobTracking } from '../types/api';
 
@@ -8,7 +9,10 @@ export interface PickedFile {
 }
 
 function inferMimeType(name: string, fallback?: string): string {
-  if (fallback && fallback !== 'application/octet-stream') return fallback;
+  const cleanFallback = fallback?.trim();
+  if (cleanFallback && cleanFallback.includes('/') && cleanFallback !== 'application/octet-stream') {
+    return cleanFallback;
+  }
   const lower = name.toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.doc')) return 'application/msword';
@@ -17,7 +21,36 @@ function inferMimeType(name: string, fallback?: string): string {
   }
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  return fallback || 'application/octet-stream';
+  return 'application/octet-stream';
+}
+
+/**
+ * Ensures React Native OkHttp/XHR can open every attached file cleanly:
+ * adds `file://` if bare path, materializes `content://` URIs into cache,
+ * and verifies the local file still exists before building FormData.
+ */
+async function prepareMultipartFile(file: PickedFile): Promise<{ uri: string; name: string; type: string }> {
+  const name = file.name || `document_${Date.now()}.pdf`;
+  const type = inferMimeType(name, file.mimeType);
+  let uri = (file.uri || '').trim();
+  if (!uri) {
+    throw new Error(`Invalid file URI for "${name}".`);
+  }
+  if (uri.startsWith('/')) {
+    uri = `file://${uri}`;
+  } else if (uri.startsWith('content://')) {
+    const safeName = name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const cached = `${FileSystem.cacheDirectory}upload_${Date.now()}_${safeName}`;
+    await FileSystem.copyAsync({ from: uri, to: cached });
+    uri = cached;
+  }
+
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) {
+    throw new Error(`File "${name}" is no longer available on device storage.`);
+  }
+
+  return { uri, name, type };
 }
 
 export async function createPrintJob(params: {
@@ -45,13 +78,9 @@ export async function createPrintJob(params: {
     formData.append('message', params.message);
   }
 
-  params.files.forEach((file) => {
-    const fileName = file.name || `document_${Date.now()}.pdf`;
-    formData.append('files', {
-      uri: file.uri,
-      name: fileName,
-      type: inferMimeType(fileName, file.mimeType),
-    } as any);
+  const preparedFiles = await Promise.all(params.files.map(prepareMultipartFile));
+  preparedFiles.forEach((file) => {
+    formData.append('files', file as any);
   });
 
   const res = await apiRequest<{ job?: PrintJob } & PrintJob>('/print-jobs', {
@@ -92,13 +121,9 @@ export async function deleteJob(jobId: string): Promise<void> {
 
 export async function addFilesToJob(jobId: string, files: PickedFile[]): Promise<void> {
   const formData = new FormData();
-  files.forEach((file) => {
-    const fileName = file.name || `document_${Date.now()}.pdf`;
-    formData.append('files', {
-      uri: file.uri,
-      name: fileName,
-      type: inferMimeType(fileName, file.mimeType),
-    } as any);
+  const preparedFiles = await Promise.all(files.map(prepareMultipartFile));
+  preparedFiles.forEach((file) => {
+    formData.append('files', file as any);
   });
 
   await apiRequest(`/print-jobs/${jobId}/files`, {

@@ -15,6 +15,30 @@ export function isActiveQueueJob(job: Pick<PrintJobTracking, 'status'>): boolean
   return ACTIVE_QUEUE_STATUSES.has(job.status);
 }
 
+/**
+ * Formats the live queue dial label matching Customer Web My Jobs:
+ * - `W#` while in the station waiting list
+ * - static `serial_number` when completed
+ * - live `queue_position` (decrements as jobs ahead complete or move to waiting list), falling back to `serial_number`
+ */
+export function formatQueueSerialLabel(
+  job: Pick<PrintJobTracking, 'waiting_number' | 'queue_position' | 'serial_number' | 'status'>
+): string {
+  if (job.waiting_number != null) {
+    return `W${job.waiting_number}`;
+  }
+  if (job.status === 'COMPLETED') {
+    return job.serial_number != null ? `${job.serial_number}` : '—';
+  }
+  if (job.queue_position != null) {
+    return `${job.queue_position}`;
+  }
+  if (job.serial_number != null) {
+    return `${job.serial_number}`;
+  }
+  return '—';
+}
+
 export async function getLocalJobs(): Promise<PrintJobTracking[]> {
   try {
     const raw = await AsyncStorage.getItem(LOCAL_JOBS_KEY);
@@ -122,7 +146,25 @@ export async function mergeLiveJobsWithLocal(
         });
       }
     }
-    byId.set(live.id, prev ? { ...prev, ...live } : live);
+    // Reset nullable live tracking fields from the server response because Go `omitempty`
+    // omits null `queue_position`/`waiting_number` when a job leaves the main queue or finishes.
+    byId.set(
+      live.id,
+      prev
+        ? {
+            ...prev,
+            ...live,
+            waiting_number: live.waiting_number ?? undefined,
+            queue_position: live.queue_position ?? undefined,
+            queue_count: live.queue_count ?? undefined,
+            last_finished_serial: live.last_finished_serial ?? undefined,
+            total_station_serial: live.total_station_serial ?? undefined,
+            called_at: live.called_at ?? undefined,
+            started_at: live.started_at ?? undefined,
+            completed_at: live.completed_at ?? undefined,
+          }
+        : live
+    );
   }
 
   const merged = Array.from(byId.values()).sort(

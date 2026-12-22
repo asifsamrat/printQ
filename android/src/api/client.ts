@@ -44,7 +44,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (isMultipart) {
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open((fetchOptions.method || 'POST').toUpperCase(), `${API_BASE_URL}${path}`);
+      const targetUrl = `${API_BASE_URL}${path}`;
+      xhr.open((fetchOptions.method || 'POST').toUpperCase(), targetUrl);
+      xhr.timeout = 120000;
       Object.entries(headers).forEach(([k, v]) => {
         if (k.toLowerCase() !== 'content-type' && v !== undefined) {
           xhr.setRequestHeader(k, v);
@@ -65,8 +67,11 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
           reject(new ApiError(message, xhr.status));
         }
       };
+      xhr.ontimeout = () => {
+        reject(new ApiError(`Upload timed out connecting to ${API_BASE_URL}`, 0));
+      };
       xhr.onerror = () => {
-        reject(new ApiError('Network error while uploading file', 0));
+        reject(new ApiError(`Network error while uploading file to ${API_BASE_URL}`, 0));
       };
       xhr.send(fetchOptions.body as any);
     });

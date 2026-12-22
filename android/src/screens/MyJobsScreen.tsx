@@ -26,6 +26,7 @@ import {
 } from '../api/printJobs';
 import { ApiError } from '../api/client';
 import {
+  formatQueueSerialLabel,
   getLocalJobs,
   isActiveQueueJob,
   mergeLiveJobsWithLocal,
@@ -183,10 +184,34 @@ export function MyJobsScreen({ navigation }: Props) {
       if (hasBackendSession) {
         const live = await getMyJobs();
         const liveList = Array.isArray(live) ? live : [];
-        const merged = await mergeLiveJobsWithLocal(liveList, {
+        const liveIds = new Set(liveList.map((j) => j.id));
+        const extraIds = guestJobIds.filter((id) => !liveIds.has(id));
+        const goneIds: string[] = [];
+        const extraTracked =
+          extraIds.length > 0
+            ? (
+                await Promise.all(
+                  extraIds.map(async (id) => {
+                    try {
+                      return await getJobTracking(id);
+                    } catch (err) {
+                      if (err instanceof ApiError && err.status === 404) {
+                        goneIds.push(id);
+                      }
+                      return null;
+                    }
+                  })
+                )
+              ).filter((j): j is PrintJobTracking => j !== null)
+            : [];
+        if (goneIds.length > 0) {
+          await removeGuestJobIds(goneIds);
+        }
+        const merged = await mergeLiveJobsWithLocal([...liveList, ...extraTracked], {
           // A full (non-truncated) server list is authoritative for active jobs.
           pruneMissingActive: liveList.length < MY_JOBS_PAGE_LIMIT,
-          keepIds: guestJobIds,
+          keepIds: guestJobIds.filter((id) => !goneIds.includes(id)),
+          removeIds: goneIds,
         });
         setJobs(merged);
         setOfflineQueue(false);
@@ -364,14 +389,7 @@ export function MyJobsScreen({ navigation }: Props) {
     const fileList: JobFileEntry[] =
       fileEntries.length > 0 ? fileEntries : [{ name: `Document #${idx + 1}` }];
 
-    // The same number the station shows for this customer (W… in the waiting queue),
-    // whether the station is online or not.
-    const liveSerial =
-      job.waiting_number != null
-        ? `W${job.waiting_number}`
-        : job.serial_number != null
-          ? `${job.serial_number}`
-          : '—';
+    const liveSerial = formatQueueSerialLabel(job);
 
     const jobId = job.serial_number != null ? `${job.serial_number}` : '—';
     const timestamp = formatJobTimestamp(job.created_at);

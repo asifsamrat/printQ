@@ -24,6 +24,7 @@ import { scanWithNativeScanner } from '../utils/nativeScanner';
 import { DocumentScannerModal } from '../components/DocumentScannerModal';
 import { PdfThumbnail } from '../components/PdfThumbnail';
 import {
+  formatQueueSerialLabel,
   getLocalJobs,
   isActiveQueueJob,
   mergeLiveJobsWithLocal,
@@ -64,7 +65,32 @@ export function HomeScreen({ navigation }: Props) {
       if (hasBackendSession) {
         const live = await getMyJobs();
         if (Array.isArray(live)) {
-          const merged = await mergeLiveJobsWithLocal(live, {
+          const liveIds = new Set(live.map((j) => j.id));
+          const extraActiveIds = Array.from(
+            new Set([
+              ...guestJobIds,
+              ...cachedJobs.filter(isActiveQueueJob).map((j) => j.id),
+            ])
+          )
+            .filter((id) => !liveIds.has(id))
+            .slice(0, 10);
+
+          const extraTracked =
+            extraActiveIds.length > 0
+              ? (
+                  await Promise.all(
+                    extraActiveIds.map(async (id) => {
+                      try {
+                        return await getJobTracking(id);
+                      } catch {
+                        return null;
+                      }
+                    })
+                  )
+                ).filter((j): j is PrintJobTracking => j !== null)
+              : [];
+
+          const merged = await mergeLiveJobsWithLocal([...live, ...extraTracked], {
             // A full (non-truncated) server list is authoritative for active jobs.
             pruneMissingActive: live.length < MY_JOBS_PAGE_LIMIT,
             keepIds: guestJobIds,
@@ -105,7 +131,11 @@ export function HomeScreen({ navigation }: Props) {
 
   useFocusEffect(
     useCallback(() => {
-      loadRecent();
+      void loadRecent();
+      const interval = setInterval(() => {
+        void loadRecent();
+      }, 4000);
+      return () => clearInterval(interval);
     }, [loadRecent])
   );
 
@@ -337,12 +367,7 @@ export function HomeScreen({ navigation }: Props) {
               <View style={styles.queueList}>
                 {activeQueueJobs.map((job) => {
                   const isWaiting = job.waiting_number != null;
-                  // The same number the station and My Jobs show.
-                  const serial = isWaiting
-                    ? `W${job.waiting_number}`
-                    : job.serial_number != null
-                      ? `${job.serial_number}`
-                      : '—';
+                  const serial = formatQueueSerialLabel(job);
                   const { name: firstFile, more } = jobFilesSummary(job);
                   const subtitle = [
                     job.station_name,
